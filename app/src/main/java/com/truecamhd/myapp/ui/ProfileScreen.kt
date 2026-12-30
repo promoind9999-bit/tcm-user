@@ -555,14 +555,17 @@ fun ProfileScreen(
                         emailSaving = true
                         scope.launch {
                             try {
-                                val res = ApiClient.performAction(
+                                val currentName = profile?.name?.takeIf {
+                                    it.isNotBlank() && !it.equals("Not Set", ignoreCase = true)
+                                } ?: displayName
+                                val res = ApiClient.updateProfile(
                                     token = token,
-                                    action = "update_email",
                                     account = activeAccountId,
-                                    extra = mapOf("email" to cleaned)
+                                    fullName = currentName,
+                                    email = cleaned
                                 )
                                 if (res.isSuccess) {
-                                    feedbackBanner = true to (res.message ?: "Email address updated.")
+                                    feedbackBanner = true to (res.message ?: "Profile updated successfully!")
                                     showEmailDialog = false
                                     onRefreshDashboard()
                                 } else {

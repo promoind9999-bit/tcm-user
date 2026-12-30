@@ -153,6 +153,17 @@ data class RecentPayment(
     @SerializedName("note") val note: String = ""
 )
 
+data class PromoBanner(
+    @SerializedName("enabled") val enabled: Boolean = true,
+    @SerializedName("badge") val badge: String? = null,
+    @SerializedName("title") val title: String = "",
+    @SerializedName("subtitle") val subtitle: String? = null,
+    @SerializedName("message") val message: String? = null,
+    @SerializedName("cta_text") val ctaText: String? = null,
+    @SerializedName("cta_url") val ctaUrl: String? = null,
+    @SerializedName("image_url") val imageUrl: String? = null
+)
+
 data class DashboardResponse(
     @SerializedName("status") val status: String = "",
     @SerializedName("message") val message: String? = null,
@@ -163,6 +174,7 @@ data class DashboardResponse(
     @SerializedName("active_plan") val activePlan: ActivePlan? = null,
     @SerializedName("last_expired_plan") val lastExpiredPlan: LastExpiredPlan? = null,
     @SerializedName("notifications") val notifications: DashboardNotifications = DashboardNotifications(),
+    @SerializedName("promo_banner") val promoBanner: PromoBanner? = null,
     @SerializedName("tpoints") val tpoints: TPointsInfo = TPointsInfo(),
     @SerializedName("streak") val streak: DailyStreak = DailyStreak(),
     @SerializedName("flash_offer") val flashOffer: FlashOffer? = null,
@@ -228,8 +240,12 @@ data class ActionResponse(
     @SerializedName("message") val message: String? = null,
     @SerializedName("ticket_id") val ticketId: String? = null,
     @SerializedName("reference") val reference: String? = null,
-    @SerializedName("points") val points: Int? = null,
-    @SerializedName("tpoints") val tpoints: Int? = null,
+    @SerializedName("claim_code") val claimCode: String? = null,
+    @SerializedName("awarded_points") val awardedPoints: Double? = null,
+    @SerializedName("current_streak") val currentStreak: Int? = null,
+    @SerializedName("days_added") val daysAdded: Int? = null,
+    @SerializedName("points") val points: Double? = null,
+    @SerializedName("tpoints") val tpoints: Double? = null,
     @SerializedName("balance") val balance: String? = null,
     @SerializedName("email") val email: String? = null
 ) {

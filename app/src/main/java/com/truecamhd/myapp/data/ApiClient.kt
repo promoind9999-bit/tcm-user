@@ -159,6 +159,82 @@ object ApiClient {
     }
 
     /**
+     * Exact actions.php contract: action = "submit_report", channels = comma-separated exact names, error_type <= 200 chars.
+     */
+    suspend fun submitReport(
+        token: String,
+        account: String?,
+        channels: List<String>,
+        errorType: String
+    ): ActionResponse = performAction(
+        token = token,
+        action = "submit_report",
+        account = account,
+        extra = mapOf(
+            "channels" to channels.map { it.trim() }.filter { it.isNotBlank() }.distinct().joinToString(", "),
+            "error_type" to errorType.trim().take(200)
+        )
+    )
+
+    /**
+     * Exact actions.php contract: action = "redeem_tpoints", points = Double.
+     */
+    suspend fun redeemTPoints(
+        token: String,
+        account: String?,
+        points: Double
+    ): ActionResponse = performAction(
+        token = token,
+        action = "redeem_tpoints",
+        account = account,
+        extra = mapOf("points" to points)
+    )
+
+    /**
+     * Exact actions.php contract: action = "claim_streak".
+     */
+    suspend fun claimStreak(
+        token: String,
+        account: String?
+    ): ActionResponse = performAction(
+        token = token,
+        action = "claim_streak",
+        account = account
+    )
+
+    /**
+     * Exact actions.php contract: action = "claim_flash_offer", offer_id = Int.
+     */
+    suspend fun claimFlashOffer(
+        token: String,
+        account: String?,
+        offerId: Int
+    ): ActionResponse = performAction(
+        token = token,
+        action = "claim_flash_offer",
+        account = account,
+        extra = mapOf("offer_id" to offerId)
+    )
+
+    /**
+     * Exact actions.php contract: action = "update_profile", full_name = String, email = String.
+     */
+    suspend fun updateProfile(
+        token: String,
+        account: String?,
+        fullName: String,
+        email: String
+    ): ActionResponse = performAction(
+        token = token,
+        action = "update_profile",
+        account = account,
+        extra = mapOf(
+            "full_name" to fullName.trim().take(100),
+            "email" to email.trim()
+        )
+    )
+
+    /**
      * POST sms_verify.php — handles the multi-step eSMS OTP verification / phone change flow.
      */
     suspend fun smsVerify(
@@ -405,6 +481,19 @@ object ApiClient {
             }
             .orEmpty()
 
+        val promoBanner = root.optObject("promo_banner")?.let { pb ->
+            PromoBanner(
+                enabled = pb.optBoolean("enabled", true),
+                badge = pb.optNullableString("badge"),
+                title = pb.optString("title", ""),
+                subtitle = pb.optNullableString("subtitle"),
+                message = pb.optNullableString("message"),
+                ctaText = pb.optNullableString("cta_text"),
+                ctaUrl = pb.optNullableString("cta_url"),
+                imageUrl = pb.optNullableString("image_url")
+            )
+        }
+
         val supportPhone = root.optString("support_phone", "")
 
         return DashboardResponse(
@@ -417,6 +506,7 @@ object ApiClient {
             activePlan = activePlan,
             lastExpiredPlan = lastExpiredPlan,
             notifications = notifications,
+            promoBanner = promoBanner,
             tpoints = tpoints,
             streak = streak,
             flashOffer = flashOffer,
