@@ -941,9 +941,7 @@ private fun HeroPromoBanner(
                             color = Color.White,
                             fontWeight = FontWeight.Bold
                         ),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    
                     if (subtitle.isNotBlank()) {
                         Spacer(modifier = Modifier.height(3.dp))
                         Text(
