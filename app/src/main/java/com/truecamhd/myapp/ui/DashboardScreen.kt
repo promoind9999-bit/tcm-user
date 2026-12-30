@@ -812,10 +812,10 @@ private fun HeroPromoBanner(
     val badge: String
     val title: String
     val subtitle: String
-    val ctaLabel: String
+    val ctaLabel: String?
     val icon: ImageVector
     val gradientColors: List<Color>
-    val onClick: () -> Unit
+    val onClick: (() -> Unit)?
 
     when {
         serverPromo != null -> {
@@ -836,10 +836,10 @@ private fun HeroPromoBanner(
             badge = "ANNOUNCEMENT"
             title = "Important Update"
             subtitle = dashboard.notifications.global.trim()
-            ctaLabel = "Recharge"
+            ctaLabel = null
             icon = Icons.Rounded.Campaign
             gradientColors = listOf(Color(0xFF002B5C), Color(0xFF005BB5), Color(0xFF008AD8))
-            onClick = onOpenRecharge
+            onClick = null
         }
 
         dashboard.activePlan == null -> {
@@ -887,11 +887,19 @@ private fun HeroPromoBanner(
         }
     }
 
-    Surface(
-        modifier = Modifier
+    val bannerModifier = if (onClick != null) {
+        Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(22.dp))
-            .clickable(onClick = onClick),
+            .clickable(onClick = onClick)
+    } else {
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(22.dp))
+    }
+
+    Surface(
+        modifier = bannerModifier,
         shape = RoundedCornerShape(22.dp),
         shadowElevation = 4.dp,
         color = Color.Transparent
@@ -913,7 +921,7 @@ private fun HeroPromoBanner(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Column(modifier = Modifier.weight(1f)) {
@@ -940,52 +948,56 @@ private fun HeroPromoBanner(
                         style = MaterialTheme.typography.titleMedium.copy(
                             color = Color.White,
                             fontWeight = FontWeight.Bold
-                        ),
-                    
+                        )
+                    )
+
                     if (subtitle.isNotBlank()) {
                         Spacer(modifier = Modifier.height(3.dp))
                         Text(
                             text = subtitle,
                             style = MaterialTheme.typography.bodySmall.copy(
-                                color = Color.White.copy(alpha = 0.88f)
-                            ),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
+                                color = Color.White.copy(alpha = 0.88f),
+                                lineHeight = 18.sp
+                            )
                         )
                     }
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Surface(
-                        shape = RoundedCornerShape(100.dp),
-                        color = Color.White
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+
+                    if (!ctaLabel.isNullOrBlank() && onClick != null) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Surface(
+                            shape = RoundedCornerShape(100.dp),
+                            color = Color.White
                         ) {
-                            Text(
-                                text = ctaLabel,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    color = BrandNavy,
-                                    fontWeight = FontWeight.Bold
-                                ),
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                                contentDescription = null,
-                                tint = BrandNavy,
-                                modifier = Modifier.size(13.dp)
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = ctaLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        color = BrandNavy,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                    contentDescription = null,
+                                    tint = BrandNavy,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
                         }
                     }
                 }
 
                 Box(
                     modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(16.dp))
+                        .size(44.dp)
+                        .align(Alignment.Top)
+                        .clip(RoundedCornerShape(14.dp))
                         .background(Color.White.copy(alpha = 0.16f)),
                     contentAlignment = Alignment.Center
                 ) {
@@ -993,7 +1005,7 @@ private fun HeroPromoBanner(
                         imageVector = icon,
                         contentDescription = null,
                         tint = Color.White,
-                        modifier = Modifier.size(26.dp)
+                        modifier = Modifier.size(23.dp)
                     )
                 }
             }
