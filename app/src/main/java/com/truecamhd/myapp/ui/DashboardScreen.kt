@@ -1,16 +1,12 @@
 package com.truecamhd.myapp.ui
 
 import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.util.Base64
 import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -36,20 +32,21 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Campaign
-import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LiveTv
+import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.LocalShipping
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.QrCode2
-import androidx.compose.material.icons.rounded.Redeem
+import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Stars
@@ -63,6 +60,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
@@ -88,22 +86,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.truecamhd.myapp.data.AccountSummary
-import com.truecamhd.myapp.data.AnnouncementItem
+import com.truecamhd.myapp.data.ActivePlan
 import com.truecamhd.myapp.data.ApiClient
+import com.truecamhd.myapp.data.DailyStreak
 import com.truecamhd.myapp.data.DashboardResponse
 import com.truecamhd.myapp.data.FlashOffer
-import com.truecamhd.myapp.data.PromoBanner
-import com.truecamhd.myapp.data.RechargeInfo
+import com.truecamhd.myapp.data.LastExpiredPlan
+import com.truecamhd.myapp.data.LatestTicket
+import com.truecamhd.myapp.data.RecentPayment
+import com.truecamhd.myapp.data.TPointsInfo
 import com.truecamhd.myapp.data.UnauthorizedException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -144,6 +142,7 @@ fun DashboardScreen(
     var isLoading by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var isRedeeming by remember { mutableStateOf(false) }
+    var isClaimingStreak by remember { mutableStateOf(false) }
 
     var showAccountSwitcher by remember { mutableStateOf(false) }
     var showRechargeSheet by remember { mutableStateOf(false) }
@@ -155,8 +154,8 @@ fun DashboardScreen(
             try {
                 val res = ApiClient.getDashboard(token = token, account = targetAccount)
                 dashboard = res
-                val resolvedId = res.resolvedActiveAccount?.resolvedId?.takeIf { it.isNotBlank() }
-                    ?: res.activeAccountId?.takeIf { it.isNotBlank() }
+                val resolvedId = res.activeUsername.takeIf { it.isNotBlank() }
+                    ?: res.primaryUsername.takeIf { it.isNotBlank() }
                 if (resolvedId != null && resolvedId != activeAccountId) {
                     activeAccountId = resolvedId
                     onAccountChanged(resolvedId)
@@ -167,7 +166,9 @@ fun DashboardScreen(
             } catch (_: UnauthorizedException) {
                 onUnauthorized()
             } catch (e: Exception) {
-                errorMessage = e.message ?: "Unable to load your dashboard right now."
+                // Display the exact exception message so any unexpected issue is immediately visible
+                errorMessage = e.message?.takeIf { it.isNotBlank() }
+                    ?: "${e.javaClass.simpleName}: $e"
             } finally {
                 isLoading = false
             }
@@ -179,9 +180,17 @@ fun DashboardScreen(
     }
 
     fun redeemTPoints() {
-        val pts = dashboard?.resolvedPoints ?: 0
-        if (pts <= 0) {
-            Toast.makeText(context, "No TPoints available to redeem yet.", Toast.LENGTH_SHORT).show()
+        val tp = dashboard?.tpoints ?: return
+        if (!tp.isEnabled) {
+            Toast.makeText(context, "TPoints redemption is currently disabled.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (tp.balance < tp.minRedeemPoints) {
+            Toast.makeText(
+                context,
+                String.format(Locale.US, "Minimum %.0f pts required to redeem.", tp.minRedeemPoints),
+                Toast.LENGTH_SHORT
+            ).show()
             return
         }
         isRedeeming = true
@@ -191,7 +200,7 @@ fun DashboardScreen(
                     token = token,
                     action = "redeem_points",
                     account = activeAccountId,
-                    extra = mapOf("points" to pts)
+                    extra = mapOf("points" to tp.balance)
                 )
                 Toast.makeText(
                     context,
@@ -211,6 +220,37 @@ fun DashboardScreen(
                 ).show()
             } finally {
                 isRedeeming = false
+            }
+        }
+    }
+
+    fun claimDailyStreak() {
+        isClaimingStreak = true
+        scope.launch {
+            try {
+                val res = ApiClient.performAction(
+                    token = token,
+                    action = "claim_streak",
+                    account = activeAccountId
+                )
+                Toast.makeText(
+                    context,
+                    res.message ?: if (res.isSuccess) "Daily streak reward claimed!" else "Could not claim streak.",
+                    Toast.LENGTH_LONG
+                ).show()
+                if (res.isSuccess) {
+                    loadDashboard(activeAccountId)
+                }
+            } catch (_: UnauthorizedException) {
+                onUnauthorized()
+            } catch (e: Exception) {
+                Toast.makeText(
+                    context,
+                    e.message ?: "Unable to claim streak reward right now.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            } finally {
+                isClaimingStreak = false
             }
         }
     }
@@ -277,21 +317,21 @@ fun DashboardScreen(
             ) { tab ->
                 when (tab) {
                     DashboardTab.HOME -> {
-                        Box(modifier = Modifier.fillMaxSize()) {
-                            HomeTabContent(
-                                dashboard = dashboard,
-                                activeAccountId = activeAccountId,
-                                fallbackUsername = fallbackUsername,
-                                isLoading = isLoading,
-                                errorMessage = errorMessage,
-                                isRedeeming = isRedeeming,
-                                onRefresh = { loadDashboard(activeAccountId) },
-                                onOpenAccountSwitcher = { showAccountSwitcher = true },
-                                onOpenRecharge = { showRechargeSheet = true },
-                                onRedeemPoints = { redeemTPoints() },
-                                onNavigateTab = { currentTab = it }
-                            )
-                        }
+                        HomeTabContent(
+                            dashboard = dashboard,
+                            activeAccountId = activeAccountId,
+                            fallbackUsername = fallbackUsername,
+                            isLoading = isLoading,
+                            errorMessage = errorMessage,
+                            isRedeeming = isRedeeming,
+                            isClaimingStreak = isClaimingStreak,
+                            onRefresh = { loadDashboard(activeAccountId) },
+                            onOpenAccountSwitcher = { showAccountSwitcher = true },
+                            onOpenRecharge = { showRechargeSheet = true },
+                            onRedeemPoints = { redeemTPoints() },
+                            onClaimStreak = { claimDailyStreak() },
+                            onNavigateTab = { currentTab = it }
+                        )
                     }
 
                     DashboardTab.LINEUP -> {
@@ -315,7 +355,7 @@ fun DashboardScreen(
                             ReportScreen(
                                 token = token,
                                 activeAccountId = activeAccountId,
-                                defaultPhone = dashboard?.user?.phone,
+                                defaultPhone = dashboard?.profile?.resolvedPhone,
                                 onUnauthorized = onUnauthorized
                             )
                         }
@@ -363,10 +403,11 @@ fun DashboardScreen(
         }
     }
 
-    // Account Switcher Bottom Sheet
+    // Account Switcher Bottom Sheet (linked_accounts: List<String>)
     if (showAccountSwitcher && dashboard != null) {
         AccountSwitcherSheet(
-            accounts = dashboard!!.resolvedAccounts,
+            accounts = dashboard!!.resolvedLinkedAccounts,
+            primaryUsername = dashboard!!.primaryUsername,
             activeAccountId = activeAccountId,
             onSelect = { selectedId ->
                 showAccountSwitcher = false
@@ -384,11 +425,8 @@ fun DashboardScreen(
         RechargeQrSheet(
             token = token,
             activeAccountId = activeAccountId,
-            recharge = dashboard?.recharge,
             supportWhatsapp = dashboard?.resolvedSupportWhatsapp,
-            onSuccess = {
-                loadDashboard(activeAccountId)
-            },
+            onSuccess = { loadDashboard(activeAccountId) },
             onUnauthorized = {
                 showRechargeSheet = false
                 onUnauthorized()
@@ -406,16 +444,21 @@ private fun HomeTabContent(
     isLoading: Boolean,
     errorMessage: String?,
     isRedeeming: Boolean,
+    isClaimingStreak: Boolean,
     onRefresh: () -> Unit,
     onOpenAccountSwitcher: () -> Unit,
     onOpenRecharge: () -> Unit,
     onRedeemPoints: () -> Unit,
+    onClaimStreak: () -> Unit,
     onNavigateTab: (DashboardTab) -> Unit
 ) {
     val context = LocalContext.current
-    val activeAccount = dashboard?.resolvedActiveAccount
-    val accounts = dashboard?.resolvedAccounts.orEmpty()
-    val displayName = dashboard?.user?.displayName ?: fallbackUsername ?: "Customer"
+    val accounts = dashboard?.resolvedLinkedAccounts.orEmpty()
+    val displayName = dashboard?.profile?.displayName
+        ?: fallbackUsername
+        ?: "Customer"
+    val shownAccountId = dashboard?.activeUsername?.takeIf { it.isNotBlank() }
+        ?: activeAccountId.orEmpty()
 
     Column(
         modifier = Modifier
@@ -437,7 +480,6 @@ private fun HomeTabContent(
                 .padding(horizontal = 20.dp)
                 .padding(top = 12.dp, bottom = 36.dp)
         ) {
-            // Subtle accent ring
             Box(
                 modifier = Modifier
                     .size(150.dp)
@@ -490,8 +532,7 @@ private fun HomeTabContent(
                     }
                 }
 
-                // Account switcher chip
-                if (activeAccount != null || accounts.isNotEmpty()) {
+                if (shownAccountId.isNotBlank() || accounts.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(14.dp))
                     Surface(
                         shape = RoundedCornerShape(100.dp),
@@ -513,8 +554,7 @@ private fun HomeTabContent(
                                     .background(BrandCyan)
                             )
                             Text(
-                                text = activeAccount?.resolvedId?.ifBlank { activeAccountId.orEmpty() }
-                                    ?: activeAccountId.orEmpty(),
+                                text = shownAccountId.ifBlank { accounts.firstOrNull().orEmpty() },
                                 style = MaterialTheme.typography.labelMedium.copy(
                                     color = Color.White,
                                     fontWeight = FontWeight.Bold
@@ -522,7 +562,7 @@ private fun HomeTabContent(
                             )
                             if (accounts.size > 1) {
                                 Text(
-                                    text = "• Switch",
+                                    text = "• Switch (${accounts.size})",
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         color = Color.White.copy(alpha = 0.85f)
                                     )
@@ -571,17 +611,51 @@ private fun HomeTabContent(
                     )
                 }
 
-                else -> {
-                    // Main Account Summary Hero Card
-                    AccountHeroCard(
-                        account = activeAccount,
-                        fallbackId = activeAccountId,
-                        points = dashboard?.resolvedPoints ?: 0,
-                        isRedeeming = isRedeeming,
-                        onCopyId = { id -> copyToClipboard(context, "Account ID", id) },
-                        onRecharge = onOpenRecharge,
-                        onRedeem = onRedeemPoints
-                    )
+                dashboard != null -> {
+                    // Main Active / Expired Plan Hero Card
+                    if (dashboard.activePlan != null) {
+                        ActivePlanHeroCard(
+                            plan = dashboard.activePlan,
+                            accountId = shownAccountId,
+                            tpoints = dashboard.tpoints,
+                            isRedeeming = isRedeeming,
+                            onCopyId = { id -> copyToClipboard(context, "Account ID", id) },
+                            onRecharge = onOpenRecharge,
+                            onRedeem = onRedeemPoints
+                        )
+                    } else {
+                        InactivePlanHeroCard(
+                            expiredPlan = dashboard.lastExpiredPlan,
+                            accountId = shownAccountId,
+                            tpoints = dashboard.tpoints,
+                            isRedeeming = isRedeeming,
+                            onCopyId = { id -> copyToClipboard(context, "Account ID", id) },
+                            onRecharge = onOpenRecharge,
+                            onRedeem = onRedeemPoints
+                        )
+                    }
+
+                    // Notifications (global / personal)
+                    dashboard.notifications.personal?.takeIf { it.isNotBlank() }?.let { msg ->
+                        NoticeBannerCard(
+                            icon = Icons.Rounded.NotificationsActive,
+                            title = "Account Notice",
+                            message = msg,
+                            containerColor = WarningAmberSoft.copy(alpha = 0.65f),
+                            borderColor = WarningAmber.copy(alpha = 0.45f),
+                            accentColor = WarningAmber
+                        )
+                    }
+                    dashboard.notifications.global?.takeIf { it.isNotBlank() }?.let { msg ->
+                        NoticeBannerCard(
+                            icon = Icons.Rounded.Campaign,
+                            title = "Announcement",
+                            message = msg,
+                            containerColor = BrandBlueSoft,
+                            borderColor = BrandBlueTint,
+                            accentColor = BrandBlue
+                        )
+                    }
 
                     // Quick Action Strip
                     QuickActionsGrid(
@@ -591,37 +665,45 @@ private fun HomeTabContent(
                         onOrders = { onNavigateTab(DashboardTab.ORDERS) }
                     )
 
-                    // Dynamic Promo Banner
-                    val promo = dashboard?.promoBanner
-                    if (promo != null && (promo.enabled != false) && (!promo.title.isNullOrBlank() || !promo.message.isNullOrBlank())) {
-                        PromoBannerCard(
-                            promo = promo,
-                            onAction = {
-                                if (!promo.ctaUrl.isNullOrBlank()) {
-                                    openUrl(context, promo.ctaUrl)
-                                } else {
-                                    onOpenRecharge()
-                                }
-                            }
+                    // Daily Streak Card
+                    if (dashboard.streak.settings.enabled) {
+                        DailyStreakCard(
+                            streak = dashboard.streak,
+                            isClaiming = isClaimingStreak,
+                            onClaim = onClaimStreak
                         )
                     }
 
                     // Flash Offer with Live Countdown Timer & WhatsApp Share
-                    val flashOffer = dashboard?.flashOffer
-                    if (flashOffer != null && (flashOffer.enabled != false) && !flashOffer.title.isNullOrBlank()) {
+                    dashboard.flashOffer?.let { offer ->
                         FlashOfferCard(
-                            offer = flashOffer,
-                            fallbackWhatsapp = dashboard.resolvedSupportWhatsapp,
-                            activeAccountId = activeAccountId
+                            offer = offer,
+                            supportPhone = dashboard.resolvedSupportWhatsapp,
+                            activeAccountId = shownAccountId
                         )
                     }
 
-                    // Announcements
-                    val announcements = dashboard?.announcements.orEmpty()
-                    if (announcements.isNotEmpty()) {
-                        SectionHeader(title = "Announcements")
-                        announcements.take(3).forEach { item ->
-                            AnnouncementCard(item = item)
+                    // Latest Support Ticket
+                    dashboard.latestTicket?.let { ticket ->
+                        LatestTicketCard(
+                            ticket = ticket,
+                            onViewReport = { onNavigateTab(DashboardTab.REPORT) }
+                        )
+                    }
+
+                    // Recent Payments
+                    if (dashboard.recentPayments.isNotEmpty()) {
+                        SectionHeader(title = "Recent Payments")
+                        PremiumCard(cornerRadius = 20.dp, contentPadding = PaddingValues(0.dp)) {
+                            dashboard.recentPayments.forEachIndexed { index, payment ->
+                                RecentPaymentRow(payment = payment)
+                                if (index < dashboard.recentPayments.lastIndex) {
+                                    HorizontalDivider(
+                                        color = BorderSoft,
+                                        modifier = Modifier.padding(horizontal = 16.dp)
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -633,22 +715,24 @@ private fun HomeTabContent(
 }
 
 @Composable
-private fun AccountHeroCard(
-    account: AccountSummary?,
-    fallbackId: String?,
-    points: Int,
+private fun ActivePlanHeroCard(
+    plan: ActivePlan,
+    accountId: String,
+    tpoints: TPointsInfo,
     isRedeeming: Boolean,
     onCopyId: (String) -> Unit,
     onRecharge: () -> Unit,
     onRedeem: () -> Unit
 ) {
-    val accountId = account?.resolvedId?.ifBlank { fallbackId.orEmpty() } ?: fallbackId.orEmpty()
-    val statusText = account?.status?.takeIf { it.isNotBlank() } ?: "Active"
-    val statusLower = statusText.lowercase()
-    val (pillBg, pillFg) = when {
-        statusLower.contains("active") || statusLower.contains("online") -> SuccessGreenSoft to SuccessGreen
-        statusLower.contains("expir") || statusLower.contains("suspend") || statusLower.contains("disconnect") -> DangerRedSoft to DangerRed
-        else -> WarningAmberSoft to WarningAmber
+    var remainingSeconds by remember(plan.remainingSeconds, plan.expiredDateFull) {
+        mutableLongStateOf(plan.remainingSeconds.coerceAtLeast(0L))
+    }
+
+    LaunchedEffect(plan.remainingSeconds, plan.expiredDateFull) {
+        while (remainingSeconds > 0L) {
+            delay(1000L)
+            remainingSeconds -= 1L
+        }
     }
 
     PremiumCard(
@@ -664,7 +748,7 @@ private fun AccountHeroCard(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = account?.resolvedTitle ?: "TrueCamHD Connection",
+                    text = plan.packageName.ifBlank { "Active Plan" },
                     style = MaterialTheme.typography.titleLarge.copy(
                         color = BrandNavy,
                         fontWeight = FontWeight.Bold
@@ -698,82 +782,231 @@ private fun AccountHeroCard(
             }
 
             StatusPill(
-                text = statusText.uppercase(),
-                containerColor = pillBg,
-                contentColor = pillFg,
+                text = "ACTIVE",
+                containerColor = SuccessGreenSoft,
+                contentColor = SuccessGreen,
                 showDot = true
-            )
-        }
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        // Key metrics strip
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(SurfaceBg)
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            MetricCell(
-                label = "Expiry Date",
-                value = account?.resolvedExpiry ?: "—",
-                modifier = Modifier.weight(1f)
-            )
-            MetricCell(
-                label = "Balance / Fee",
-                value = account?.balance ?: account?.monthlyFee ?: "—",
-                modifier = Modifier.weight(1f)
-            )
-            MetricCell(
-                label = "Days Left",
-                value = account?.daysLeft?.toString() ?: "—",
-                modifier = Modifier.weight(0.75f)
             )
         }
 
         Spacer(modifier = Modifier.height(14.dp))
 
-        // Actions row: QR Recharge + TPoints Redeem
+        // Plan cycle progress bar
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Button(
-                onClick = onRecharge,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(46.dp),
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = BrandBlue)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.QrCode2,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
+            Text(
+                text = "${plan.daysLeft} day${if (plan.daysLeft == 1) "" else "s"} left • ${formatCountdownCompact(remainingSeconds)}",
+                style = MaterialTheme.typography.labelMedium.copy(
+                    color = BrandNavy,
+                    fontWeight = FontWeight.SemiBold
                 )
-                Spacer(modifier = Modifier.width(6.dp))
+            )
+            Text(
+                text = "${plan.progress.coerceIn(0, 100)}% used",
+                style = MaterialTheme.typography.labelSmall.copy(color = TextTertiary)
+            )
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        LinearProgressIndicator(
+            progress = { (plan.progress / 100f).coerceIn(0f, 1f) },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(8.dp)
+                .clip(CircleShape),
+            color = if (plan.daysLeft <= 3) WarningAmber else BrandBlue,
+            trackColor = BrandBlueSoft
+        )
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // Key metrics grid
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(SurfaceBg)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                MetricCell(
+                    label = "Plan Total",
+                    value = "Rs. ${plan.planAmount}",
+                    modifier = Modifier.weight(1f)
+                )
+                MetricCell(
+                    label = "Remaining Value",
+                    value = String.format(Locale.US, "Rs. %.2f", plan.remainingBalance),
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                MetricCell(
+                    label = "Expires",
+                    value = plan.expiredDateFull,
+                    modifier = Modifier.weight(1.25f)
+                )
+                MetricCell(
+                    label = "Daily Cost",
+                    value = String.format(Locale.US, "Rs. %.2f", plan.averageDailyCost),
+                    modifier = Modifier.weight(0.75f)
+                )
+            }
+        }
+
+        if (plan.latestNote.isNotBlank()) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = "Note: ${plan.latestNote}",
+                style = MaterialTheme.typography.bodySmall.copy(color = TextSecondary)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        PlanActionsRow(
+            tpoints = tpoints,
+            isRedeeming = isRedeeming,
+            onRecharge = onRecharge,
+            onRedeem = onRedeem
+        )
+    }
+}
+
+@Composable
+private fun InactivePlanHeroCard(
+    expiredPlan: LastExpiredPlan?,
+    accountId: String,
+    tpoints: TPointsInfo,
+    isRedeeming: Boolean,
+    onCopyId: (String) -> Unit,
+    onRecharge: () -> Unit,
+    onRedeem: () -> Unit
+) {
+    PremiumCard(
+        cornerRadius = 24.dp,
+        elevation = 4.dp,
+        borderColor = if (expiredPlan != null) DangerRed.copy(alpha = 0.25f) else Color.White,
+        contentPadding = PaddingValues(18.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "QR Recharge",
-                    style = MaterialTheme.typography.labelLarge.copy(
-                        color = Color.White,
+                    text = expiredPlan?.packageName ?: "No Active Plan",
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        color = BrandNavy,
                         fontWeight = FontWeight.Bold
                     )
                 )
+                if (accountId.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { onCopyId(accountId) }
+                            .padding(vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = "ID: $accountId",
+                            style = MaterialTheme.typography.bodySmall.copy(color = TextSecondary)
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.ContentCopy,
+                            contentDescription = "Copy account ID",
+                            tint = BrandBlue,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
             }
 
+            StatusPill(
+                text = if (expiredPlan != null) "EXPIRED" else "INACTIVE",
+                containerColor = if (expiredPlan != null) DangerRedSoft else WarningAmberSoft,
+                contentColor = if (expiredPlan != null) DangerRed else WarningAmber,
+                showDot = true
+            )
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+        Text(
+            text = if (expiredPlan != null) {
+                "Your last plan expired on ${expiredPlan.expiredDateFull}. Recharge now to restore access."
+            } else {
+                "Recharge your account using QR or bank transfer to activate a package."
+            },
+            style = MaterialTheme.typography.bodyMedium
+        )
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        PlanActionsRow(
+            tpoints = tpoints,
+            isRedeeming = isRedeeming,
+            onRecharge = onRecharge,
+            onRedeem = onRedeem
+        )
+    }
+}
+
+@Composable
+private fun PlanActionsRow(
+    tpoints: TPointsInfo,
+    isRedeeming: Boolean,
+    onRecharge: () -> Unit,
+    onRedeem: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Button(
+            onClick = onRecharge,
+            modifier = Modifier
+                .weight(1f)
+                .height(46.dp),
+            shape = RoundedCornerShape(12.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = BrandBlue)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.QrCode2,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = "QR Recharge",
+                style = MaterialTheme.typography.labelLarge.copy(
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold
+                )
+            )
+        }
+
+        if (tpoints.isEnabled) {
             OutlinedButton(
                 onClick = onRedeem,
-                enabled = !isRedeeming && points > 0,
+                enabled = !isRedeeming && tpoints.canRedeem,
                 modifier = Modifier
                     .weight(1f)
                     .height(46.dp),
                 shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, if (points > 0) WarningAmber.copy(alpha = 0.5f) else BorderSoft),
+                border = BorderStroke(
+                    1.dp,
+                    if (tpoints.canRedeem) WarningAmber.copy(alpha = 0.55f) else BorderSoft
+                ),
                 colors = ButtonDefaults.outlinedButtonColors(
-                    containerColor = if (points > 0) WarningAmberSoft.copy(alpha = 0.45f) else SurfaceBg,
-                    contentColor = if (points > 0) WarningAmber else TextTertiary
+                    containerColor = if (tpoints.balance > 0.0) WarningAmberSoft.copy(alpha = 0.45f) else SurfaceBg,
+                    contentColor = if (tpoints.canRedeem) WarningAmber else TextSecondary
                 )
             ) {
                 if (isRedeeming) {
@@ -786,16 +1019,198 @@ private fun AccountHeroCard(
                     Icon(
                         imageVector = Icons.Rounded.Stars,
                         contentDescription = null,
+                        tint = if (tpoints.balance > 0.0) WarningAmber else TextTertiary,
                         modifier = Modifier.size(17.dp)
                     )
                     Spacer(modifier = Modifier.width(5.dp))
                     Text(
-                        text = "$points pts",
+                        text = String.format(Locale.US, "%.2f pts", tpoints.balance),
                         style = MaterialTheme.typography.labelLarge.copy(
-                            color = if (points > 0) WarningAmber else TextTertiary,
+                            color = if (tpoints.canRedeem) WarningAmber else TextSecondary,
                             fontWeight = FontWeight.Bold
                         ),
                         maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NoticeBannerCard(
+    icon: ImageVector,
+    title: String,
+    message: String,
+    containerColor: Color,
+    borderColor: Color,
+    accentColor: Color
+) {
+    PremiumCard(
+        cornerRadius = 18.dp,
+        containerColor = containerColor,
+        borderColor = borderColor,
+        elevation = 0.dp,
+        contentPadding = PaddingValues(14.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(CardWhite.copy(alpha = 0.85f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = accentColor,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        color = BrandNavy,
+                        fontWeight = FontWeight.Bold
+                    )
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodySmall.copy(color = TextPrimary)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DailyStreakCard(
+    streak: DailyStreak,
+    isClaiming: Boolean,
+    onClaim: () -> Unit
+) {
+    val info = streak.info
+    val rewards = streak.settings.rewards.ifEmpty { listOf(0.10, 0.15, 0.20, 0.25, 0.30, 0.35, 0.40) }
+
+    PremiumCard(cornerRadius = 20.dp, contentPadding = PaddingValues(16.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.LocalFireDepartment,
+                    contentDescription = null,
+                    tint = WarningAmber,
+                    modifier = Modifier.size(22.dp)
+                )
+                Column {
+                    Text(
+                        text = "Daily Check-In Streak",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                    )
+                    Text(
+                        text = "Day ${info.currentStreak} • ${if (info.claimedToday) "Claimed today" else "Claim Day ${info.nextStreakDay} reward"}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
+
+            if (info.claimedToday) {
+                StatusPill(
+                    text = "DONE",
+                    containerColor = SuccessGreenSoft,
+                    contentColor = SuccessGreen
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            rewards.take(7).forEachIndexed { idx, reward ->
+                val day = idx + 1
+                val isCompleted = day <= info.currentStreak && (info.claimedToday || day < info.nextStreakDay)
+                val isNext = !info.claimedToday && day == info.nextStreakDay
+                Surface(
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(10.dp),
+                    color = when {
+                        isCompleted -> SuccessGreenSoft
+                        isNext -> BrandBlueSoft
+                        else -> SurfaceBg
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        when {
+                            isCompleted -> SuccessGreen.copy(alpha = 0.4f)
+                            isNext -> BrandBlue
+                            else -> BorderSoft
+                        }
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier.padding(vertical = 6.dp, horizontal = 2.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = "D$day",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                color = if (isCompleted) SuccessGreen else if (isNext) BrandBlue else TextTertiary,
+                                fontWeight = FontWeight.Bold
+                            )
+                        )
+                        Text(
+                            text = String.format(Locale.US, "%.2f", reward),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 9.sp,
+                                color = TextPrimary,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+
+        if (!info.claimedToday) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Button(
+                onClick = onClaim,
+                enabled = !isClaiming,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(42.dp),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = BrandBlue)
+            ) {
+                if (isClaiming) {
+                    CircularProgressIndicator(
+                        color = Color.White,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp)
+                    )
+                } else {
+                    Text(
+                        text = "Claim Day ${info.nextStreakDay} Reward",
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold
+                        )
                     )
                 }
             }
@@ -889,95 +1304,14 @@ private fun QuickActionButton(
 }
 
 @Composable
-private fun PromoBannerCard(
-    promo: PromoBanner,
-    onAction: () -> Unit
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
-            .background(
-                Brush.linearGradient(listOf(BrandNavy, BrandBlue))
-            )
-            .clickable(onClick = onAction)
-            .padding(18.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                if (!promo.badge.isNullOrBlank()) {
-                    StatusPill(
-                        text = promo.badge.uppercase(),
-                        containerColor = BrandCyan.copy(alpha = 0.28f),
-                        contentColor = Color.White
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                }
-                Text(
-                    text = promo.title.orEmpty(),
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold
-                    )
-                )
-                val subtitle = promo.subtitle ?: promo.message
-                if (!subtitle.isNullOrBlank()) {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            color = Color.White.copy(alpha = 0.86f)
-                        )
-                    )
-                }
-                if (!promo.ctaText.isNullOrBlank()) {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = Color.White
-                    ) {
-                        Text(
-                            text = promo.ctaText,
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                color = BrandNavy,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                        )
-                    }
-                }
-            }
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.14f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Redeem,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(26.dp)
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun FlashOfferCard(
     offer: FlashOffer,
-    fallbackWhatsapp: String?,
-    activeAccountId: String?
+    supportPhone: String?,
+    activeAccountId: String
 ) {
     val context = LocalContext.current
-    val initialSeconds = remember(offer.id, offer.endsAt, offer.expiresInSeconds) {
-        computeRemainingSeconds(offer)
+    val initialSeconds = remember(offer.id, offer.remainingSeconds, offer.expiresAt) {
+        computeOfferRemainingSeconds(offer)
     }
     var remainingSeconds by remember(offer.id, initialSeconds) {
         mutableLongStateOf(initialSeconds)
@@ -993,11 +1327,11 @@ private fun FlashOfferCard(
     val hours = remainingSeconds / 3600
     val minutes = (remainingSeconds % 3600) / 60
     val seconds = remainingSeconds % 60
-    val shareMessage = offer.shareText ?: offer.whatsappMessage ?: buildString {
-        append("Flash Offer: ${offer.title.orEmpty()}")
-        offer.price?.let { append(" - $it") }
-        offer.description?.let { append("\n$it") }
-        if (!activeAccountId.isNullOrBlank()) append("\nAccount: $activeAccountId")
+    val shareMessage = buildString {
+        append("Flash Offer: ${offer.title}")
+        if (offer.description.isNotBlank()) append("\n${offer.description}")
+        if (!offer.claimCode.isNullOrBlank()) append("\nClaim Code: ${offer.claimCode}")
+        if (activeAccountId.isNotBlank()) append("\nAccount: $activeAccountId")
     }
 
     PremiumCard(
@@ -1048,13 +1382,13 @@ private fun FlashOfferCard(
         Spacer(modifier = Modifier.height(10.dp))
 
         Text(
-            text = offer.title.orEmpty(),
+            text = offer.title,
             style = MaterialTheme.typography.titleMedium.copy(
                 color = BrandNavy,
                 fontWeight = FontWeight.Bold
             )
         )
-        if (!offer.description.isNullOrBlank()) {
+        if (offer.description.isNotBlank()) {
             Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = offer.description,
@@ -1062,37 +1396,47 @@ private fun FlashOfferCard(
             )
         }
 
-        if (!offer.price.isNullOrBlank() || !offer.discountLabel.isNullOrBlank() || !offer.discount.isNullOrBlank()) {
+        if (offer.isClaimed) {
             Spacer(modifier = Modifier.height(10.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                offer.price?.takeIf { it.isNotBlank() }?.let {
-                    Text(
-                        text = it,
-                        style = MaterialTheme.typography.headlineSmall.copy(
-                            color = BrandNavy,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                    )
-                }
-                offer.originalPrice?.takeIf { it.isNotBlank() }?.let {
-                    Text(
-                        text = it,
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            color = TextTertiary,
-                            textDecoration = TextDecoration.LineThrough
-                        )
-                    )
-                }
-                val badge = offer.discountLabel ?: offer.discount
-                if (!badge.isNullOrBlank()) {
-                    StatusPill(
-                        text = badge,
-                        containerColor = DangerRedSoft,
-                        contentColor = DangerRed
-                    )
+                StatusPill(
+                    text = offer.claimStatus?.uppercase() ?: "CLAIMED",
+                    containerColor = SuccessGreenSoft,
+                    contentColor = SuccessGreen,
+                    showDot = true
+                )
+                if (!offer.claimCode.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = CardWhite,
+                        border = BorderStroke(1.dp, BorderSoft),
+                        modifier = Modifier.clickable {
+                            copyToClipboard(context, "Claim Code", offer.claimCode)
+                        }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Text(
+                                text = offer.claimCode,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    color = BrandNavy,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.ContentCopy,
+                                contentDescription = "Copy claim code",
+                                tint = BrandBlue,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1103,11 +1447,10 @@ private fun FlashOfferCard(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            val targetWhatsapp = offer.whatsapp?.takeIf { it.isNotBlank() } ?: fallbackWhatsapp
             Button(
                 onClick = {
-                    if (!targetWhatsapp.isNullOrBlank()) {
-                        openWhatsApp(context, targetWhatsapp, shareMessage)
+                    if (!supportPhone.isNullOrBlank()) {
+                        openWhatsApp(context, supportPhone, shareMessage)
                     } else {
                         val shareIntent = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
@@ -1129,7 +1472,7 @@ private fun FlashOfferCard(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "Claim on WhatsApp",
+                    text = if (offer.isClaimed) "Message on WhatsApp" else "Claim on WhatsApp",
                     style = MaterialTheme.typography.labelLarge.copy(
                         color = Color.White,
                         fontWeight = FontWeight.Bold
@@ -1161,6 +1504,164 @@ private fun FlashOfferCard(
 }
 
 @Composable
+private fun LatestTicketCard(
+    ticket: LatestTicket,
+    onViewReport: () -> Unit
+) {
+    val statusLower = ticket.status.lowercase()
+    val (pillBg, pillFg) = when {
+        statusLower.contains("resolve") || statusLower.contains("close") || statusLower.contains("done") ->
+            SuccessGreenSoft to SuccessGreen
+        statusLower.contains("reject") || statusLower.contains("cancel") ->
+            DangerRedSoft to DangerRed
+        else -> WarningAmberSoft to WarningAmber
+    }
+
+    PremiumCard(
+        cornerRadius = 20.dp,
+        contentPadding = PaddingValues(16.dp),
+        onClick = onViewReport
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SupportAgent,
+                    contentDescription = null,
+                    tint = BrandBlue,
+                    modifier = Modifier.size(20.dp)
+                )
+                Text(
+                    text = ticket.formattedId.ifBlank { "Latest Ticket" },
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        color = BrandNavy,
+                        fontWeight = FontWeight.Bold
+                    )
+                )
+            }
+            StatusPill(
+                text = ticket.status.uppercase(),
+                containerColor = pillBg,
+                contentColor = pillFg,
+                showDot = true
+            )
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = buildString {
+                if (ticket.errorType.isNotBlank()) append(ticket.errorType)
+                if (ticket.channels.isNotBlank()) {
+                    if (isNotEmpty()) append(" • ")
+                    append(ticket.channels)
+                }
+            }.ifBlank { "Support inquiry" },
+            style = MaterialTheme.typography.bodySmall.copy(
+                color = TextPrimary,
+                fontWeight = FontWeight.Medium
+            )
+        )
+
+        if (!ticket.adminReply.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = BrandBlueSoft,
+                border = BorderStroke(1.dp, BrandBlueTint)
+            ) {
+                Text(
+                    text = "Reply: ${ticket.adminReply}",
+                    style = MaterialTheme.typography.bodySmall.copy(color = BrandNavy),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                )
+            }
+        }
+
+        if (ticket.createdAt.isNotBlank()) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = ticket.createdAt,
+                style = MaterialTheme.typography.labelSmall.copy(color = TextTertiary)
+            )
+        }
+    }
+}
+
+@Composable
+private fun RecentPaymentRow(payment: RecentPayment) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(BrandBlueSoft),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.ReceiptLong,
+                contentDescription = null,
+                tint = BrandBlue,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = payment.packageName.ifBlank { "Plan" },
+                style = MaterialTheme.typography.labelLarge.copy(
+                    color = TextPrimary,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            val meta = listOfNotNull(
+                payment.method.takeIf { it.isNotBlank() },
+                payment.entryDate.takeIf { it.isNotBlank() }
+            ).joinToString(" • ")
+            if (meta.isNotBlank()) {
+                Text(
+                    text = meta,
+                    style = MaterialTheme.typography.bodySmall.copy(color = TextSecondary),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (payment.note.isNotBlank()) {
+                Text(
+                    text = payment.note,
+                    style = MaterialTheme.typography.labelSmall.copy(color = TextTertiary),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        Text(
+            text = String.format(Locale.US, "Rs. %.2f", payment.amount),
+            style = MaterialTheme.typography.titleSmall.copy(
+                color = BrandNavy,
+                fontWeight = FontWeight.Bold
+            )
+        )
+    }
+}
+
+@Composable
 private fun CountdownBox(text: String) {
     Surface(
         shape = RoundedCornerShape(6.dp),
@@ -1177,52 +1678,11 @@ private fun CountdownBox(text: String) {
     }
 }
 
-@Composable
-private fun AnnouncementCard(item: AnnouncementItem) {
-    PremiumCard(cornerRadius = 16.dp, contentPadding = PaddingValues(14.dp)) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.Top
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(BrandBlueSoft),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Campaign,
-                    contentDescription = null,
-                    tint = BrandBlue,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = item.title?.takeIf { it.isNotBlank() } ?: "Notice",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-                )
-                item.message?.takeIf { it.isNotBlank() }?.let {
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(text = it, style = MaterialTheme.typography.bodySmall)
-                }
-                item.date?.takeIf { it.isNotBlank() }?.let {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = it,
-                        style = MaterialTheme.typography.labelSmall.copy(color = TextTertiary)
-                    )
-                }
-            }
-        }
-    }
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AccountSwitcherSheet(
-    accounts: List<AccountSummary>,
+    accounts: List<String>,
+    primaryUsername: String,
     activeAccountId: String?,
     onSelect: (String) -> Unit,
     onDismiss: () -> Unit
@@ -1252,14 +1712,15 @@ private fun AccountSwitcherSheet(
             )
             Spacer(modifier = Modifier.height(14.dp))
 
-            accounts.forEach { acc ->
-                val isSelected = acc.resolvedId == activeAccountId
+            accounts.forEach { accountId ->
+                val isSelected = accountId == activeAccountId
+                val isPrimary = accountId == primaryUsername
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 5.dp)
                         .clip(RoundedCornerShape(16.dp))
-                        .clickable { onSelect(acc.resolvedId) },
+                        .clickable { onSelect(accountId) },
                     shape = RoundedCornerShape(16.dp),
                     color = if (isSelected) BrandBlueSoft else SurfaceBg,
                     border = BorderStroke(
@@ -1274,17 +1735,14 @@ private fun AccountSwitcherSheet(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = acc.resolvedTitle,
+                                text = accountId,
                                 style = MaterialTheme.typography.titleSmall.copy(
                                     color = BrandNavy,
                                     fontWeight = FontWeight.Bold
                                 )
                             )
                             Text(
-                                text = buildString {
-                                    append(acc.resolvedId)
-                                    acc.status?.takeIf { it.isNotBlank() }?.let { append(" • $it") }
-                                },
+                                text = if (isPrimary) "Primary account" else "Linked account",
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
@@ -1307,7 +1765,6 @@ private fun AccountSwitcherSheet(
 private fun RechargeQrSheet(
     token: String,
     activeAccountId: String?,
-    recharge: RechargeInfo?,
     supportWhatsapp: String?,
     onSuccess: () -> Unit,
     onUnauthorized: () -> Unit,
@@ -1317,16 +1774,10 @@ private fun RechargeQrSheet(
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    val presets = remember(recharge?.suggestedAmounts) {
-        recharge?.suggestedAmounts?.takeIf { it.isNotEmpty() } ?: listOf(500, 1000, 1500, 2500)
-    }
+    val presets = remember { listOf(500, 1000, 1500, 2500) }
     var selectedAmount by remember { mutableStateOf(presets.first().toString()) }
     var paymentRef by remember { mutableStateOf("") }
     var isSubmitting by remember { mutableStateOf(false) }
-
-    val qrBitmap: Bitmap? = remember(recharge?.qrBase64) {
-        decodeBase64Bitmap(recharge?.qrBase64)
-    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1373,7 +1824,6 @@ private fun RechargeQrSheet(
                 }
             }
 
-            // QR Image or Bank Details Card
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(18.dp),
@@ -1386,94 +1836,31 @@ private fun RechargeQrSheet(
                         .padding(16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    if (qrBitmap != null) {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = Color.White,
-                            border = BorderStroke(1.dp, BorderSoft)
-                        ) {
-                            Image(
-                                bitmap = qrBitmap.asImageBitmap(),
-                                contentDescription = "Payment QR Code",
-                                modifier = Modifier
-                                    .size(196.dp)
-                                    .padding(10.dp)
-                            )
-                        }
+                    Icon(
+                        imageVector = Icons.Rounded.AccountBalance,
+                        contentDescription = null,
+                        tint = BrandBlue,
+                        modifier = Modifier.size(34.dp)
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Bank Transfer / LankaQR Recharge",
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            color = BrandNavy,
+                            fontWeight = FontWeight.Bold
+                        )
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Use your Account ID as the payment reference, then submit below or send your receipt on WhatsApp.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    if (!activeAccountId.isNullOrBlank()) {
                         Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = "Scan with any banking app to pay",
-                            style = MaterialTheme.typography.labelMedium.copy(color = BrandNavy)
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Rounded.AccountBalance,
-                            contentDescription = null,
-                            tint = BrandBlue,
-                            modifier = Modifier.size(34.dp)
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = recharge?.bankName?.takeIf { it.isNotBlank() }
-                                ?: "Bank Transfer / LankaQR Recharge",
-                            style = MaterialTheme.typography.titleSmall.copy(
-                                color = BrandNavy,
-                                fontWeight = FontWeight.Bold
-                            )
-                        )
-                        recharge?.instructions?.takeIf { it.isNotBlank() }?.let {
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = it,
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-                    }
-
-                    val hasBankInfo = !recharge?.bankAccountNo.isNullOrBlank() ||
-                        !recharge?.accountName.isNullOrBlank() ||
-                        !recharge?.reference.isNullOrBlank()
-                    if (hasBankInfo) {
-                        Spacer(modifier = Modifier.height(12.dp))
                         HorizontalDivider(color = BorderSoft)
-                        Spacer(modifier = Modifier.height(10.dp))
-                        recharge?.accountName?.takeIf { it.isNotBlank() }?.let {
-                            CopyableDetailRow("Account Name", it) {
-                                copyToClipboard(context, "Account Name", it)
-                            }
-                        }
-                        recharge?.bankAccountNo?.takeIf { it.isNotBlank() }?.let {
-                            CopyableDetailRow("Account No", it) {
-                                copyToClipboard(context, "Bank Account No", it)
-                            }
-                        }
-                        recharge?.branch?.takeIf { it.isNotBlank() }?.let {
-                            CopyableDetailRow("Branch", it) {
-                                copyToClipboard(context, "Branch", it)
-                            }
-                        }
-                        recharge?.reference?.takeIf { it.isNotBlank() }?.let {
-                            CopyableDetailRow("Reference", it) {
-                                copyToClipboard(context, "Reference", it)
-                            }
-                        }
-                    }
-
-                    if (!recharge?.qrUrl.isNullOrBlank()) {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        OutlinedButton(
-                            onClick = { openUrl(context, recharge!!.qrUrl!!) },
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, BrandBlue)
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                contentDescription = null,
-                                tint = BrandBlue,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Open Payment QR", color = BrandBlue)
+                        Spacer(modifier = Modifier.height(8.dp))
+                        CopyableDetailRow("Reference / Account ID", activeAccountId) {
+                            copyToClipboard(context, "Account ID", activeAccountId)
                         }
                     }
                 }
@@ -1581,8 +1968,7 @@ private fun RechargeQrSheet(
                 }
             }
 
-            val whatsapp = recharge?.whatsapp?.takeIf { it.isNotBlank() } ?: supportWhatsapp
-            if (!whatsapp.isNullOrBlank()) {
+            if (!supportWhatsapp.isNullOrBlank()) {
                 OutlinedButton(
                     onClick = {
                         val msg = buildString {
@@ -1591,7 +1977,7 @@ private fun RechargeQrSheet(
                             append("Amount: Rs. $selectedAmount")
                             if (paymentRef.isNotBlank()) append("\nReference: ${paymentRef.trim()}")
                         }
-                        openWhatsApp(context, whatsapp, msg)
+                        openWhatsApp(context, supportWhatsapp, msg)
                     },
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1652,18 +2038,22 @@ private fun CopyableDetailRow(
     }
 }
 
-private fun decodeBase64Bitmap(raw: String?): Bitmap? {
-    if (raw.isNullOrBlank()) return null
-    return runCatching {
-        val cleaned = raw.substringAfter("base64,", raw).trim()
-        val bytes = Base64.decode(cleaned, Base64.DEFAULT)
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-    }.getOrNull()
+private fun formatCountdownCompact(totalSeconds: Long): String {
+    val safe = totalSeconds.coerceAtLeast(0L)
+    val days = safe / 86400
+    val hrs = (safe % 86400) / 3600
+    val mins = (safe % 3600) / 60
+    val secs = safe % 60
+    return if (days > 0) {
+        String.format(Locale.US, "%02dh %02dm %02ds", hrs, mins, secs)
+    } else {
+        String.format(Locale.US, "%02d:%02d:%02d", hrs, mins, secs)
+    }
 }
 
-private fun computeRemainingSeconds(offer: FlashOffer): Long {
-    offer.expiresInSeconds?.takeIf { it > 0L }?.let { return it }
-    val endStr = offer.endsAt?.trim().orEmpty()
+private fun computeOfferRemainingSeconds(offer: FlashOffer): Long {
+    if (offer.remainingSeconds > 0L) return offer.remainingSeconds
+    val endStr = offer.expiresAt.trim()
     if (endStr.isBlank()) return 0L
 
     val patterns = listOf(

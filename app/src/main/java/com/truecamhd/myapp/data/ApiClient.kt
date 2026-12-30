@@ -87,7 +87,21 @@ object ApiClient {
             .cacheControl(noCacheControl)
             .build()
 
-        executeAndParse(request, DashboardResponse::class.java)
+        val raw = executeRaw(request, allowUnauthorizedAsError = false)
+        return@withContext try {
+            val parsed = parseDashboardResponse(raw)
+            if (parsed.status.equals("error", ignoreCase = true)) {
+                throw ApiException(parsed.message ?: "Dashboard returned an error.")
+            }
+            parsed
+        } catch (e: ApiException) {
+            throw e
+        } catch (e: Exception) {
+            throw ApiException(
+                message = "Dashboard parse error (${e.javaClass.simpleName}): ${e.message ?: e.toString()}",
+                cause = e
+            )
+        }
     }
 
     /**
@@ -265,7 +279,238 @@ object ApiClient {
         } catch (e: ApiException) {
             throw e
         } catch (e: Exception) {
-            throw ApiException("Unexpected response format from server.", cause = e)
+            throw ApiException(
+                message = "Parse error (${e.javaClass.simpleName}): ${e.message ?: e.toString()}",
+                cause = e
+            )
+        }
+    }
+
+    private fun parseDashboardResponse(raw: String): DashboardResponse {
+        val rootEl = JsonParser.parseString(raw)
+        if (!rootEl.isJsonObject) {
+            throw ApiException("Expected JSON object from dashboard.php, got ${rootEl.javaClass.simpleName}")
+        }
+        val root = rootEl.asJsonObject
+
+        val status = root.optString("status")
+        val message = root.optNullableString("message")
+        val primaryUsername = root.optString("primary_username")
+        val activeUsername = root.optString("active_username")
+
+        val linkedAccounts = root.optArray("linked_accounts")
+            ?.mapNotNull { el -> el.asSafeString()?.takeIf { it.isNotBlank() } }
+            .orEmpty()
+
+        val profileObj = root.optObject("profile")
+        val profile = DashboardProfile(
+            username = profileObj?.optString("username").orEmpty().ifBlank { activeUsername },
+            name = profileObj?.optString("name").orEmpty().ifBlank { "Not Set" },
+            email = profileObj?.optString("email").orEmpty().ifBlank { "Not Set" },
+            phone = profileObj?.optString("phone").orEmpty().ifBlank { "Not Set" },
+            note = profileObj?.optString("note").orEmpty()
+        )
+
+        val activePlan = root.optObject("active_plan")?.let { ap ->
+            ActivePlan(
+                packageName = ap.optString("package_name", "Unknown"),
+                planAmount = ap.optString("plan_amount", "0.00"),
+                expiredDateFull = ap.optString("expired_date_full", "N/A"),
+                progress = ap.optInt("progress", 0),
+                remainingBalance = ap.optDouble("remaining_balance", 0.0),
+                averageDailyCost = ap.optDouble("average_daily_cost", 0.0),
+                daysLeft = ap.optInt("days_left", 0),
+                latestNote = ap.optString("latest_note", ""),
+                nextBillingDate = ap.optString("next_billing_date", "N/A"),
+                remainingSeconds = ap.optLong("remaining_seconds", 0L)
+            )
+        }
+
+        val lastExpiredPlan = root.optObject("last_expired_plan")?.let { lp ->
+            LastExpiredPlan(
+                packageName = lp.optString("package_name", "Unknown"),
+                expiredDateFull = lp.optString("expired_date_full", "N/A")
+            )
+        }
+
+        val notifObj = root.optObject("notifications")
+        val notifications = DashboardNotifications(
+            global = notifObj?.optNullableString("global"),
+            personal = notifObj?.optNullableString("personal")
+        )
+
+        val tpObj = root.optObject("tpoints")
+        val tpoints = TPointsInfo(
+            balance = tpObj?.optDouble("balance", 0.0) ?: 0.0,
+            pointValueLkr = tpObj?.optDouble("point_value_lkr", 1.0) ?: 1.0,
+            minRedeemPoints = tpObj?.optDouble("min_redeem_points", 5.0) ?: 5.0,
+            isEnabled = tpObj?.optBoolean("is_enabled", true) ?: true
+        )
+
+        val streakObj = root.optObject("streak")
+        val streakInfoObj = streakObj?.optObject("info")
+        val streakInfo = StreakInfo(
+            currentStreak = streakInfoObj?.optInt("current_streak", 0) ?: 0,
+            claimedToday = streakInfoObj?.optBoolean("claimed_today", false) ?: false,
+            nextStreakDay = streakInfoObj?.optInt("next_streak_day", 1) ?: 1
+        )
+        val streakSettingsObj = streakObj?.optObject("settings")
+        val defaultRewards = listOf(0.10, 0.15, 0.20, 0.25, 0.30, 0.35, 0.40)
+        val parsedRewards = streakSettingsObj?.optArray("rewards")
+            ?.mapNotNull { it.asSafeDouble() }
+            ?.takeIf { it.isNotEmpty() }
+            ?: defaultRewards
+        val streakSettings = StreakSettings(
+            isEnabled = streakSettingsObj?.optInt("is_enabled", 1) ?: 1,
+            rewards = parsedRewards
+        )
+        val streak = DailyStreak(info = streakInfo, settings = streakSettings)
+
+        val flashOffer = root.optObject("flash_offer")?.let { fo ->
+            FlashOffer(
+                id = fo.optInt("id", 0),
+                title = fo.optString("title", "Flash Offer"),
+                description = fo.optString("description", ""),
+                expiresAt = fo.optString("expires_at", ""),
+                remainingSeconds = fo.optLong("remaining_seconds", 0L),
+                isClaimed = fo.optBoolean("is_claimed", false),
+                claimCode = fo.optNullableString("claim_code"),
+                claimStatus = fo.optNullableString("claim_status")
+            )
+        }
+
+        val latestTicket = root.optObject("latest_ticket")?.let { tk ->
+            LatestTicket(
+                formattedId = tk.optString("formatted_id", ""),
+                channels = tk.optString("channels", ""),
+                errorType = tk.optString("error_type", ""),
+                status = tk.optString("status", "Pending"),
+                adminReply = tk.optNullableString("admin_reply"),
+                createdAt = tk.optString("created_at", "")
+            )
+        }
+
+        val recentPayments = root.optArray("recent_payments")
+            ?.mapNotNull { el ->
+                if (!el.isJsonObject) return@mapNotNull null
+                val p = el.asJsonObject
+                RecentPayment(
+                    packageName = p.optString("package_name", "Plan"),
+                    amount = p.optDouble("amount", 0.0),
+                    method = p.optString("method", ""),
+                    entryDate = p.optString("entry_date", ""),
+                    expiredDate = p.optString("expired_date", ""),
+                    note = p.optString("note", "")
+                )
+            }
+            .orEmpty()
+
+        val supportPhone = root.optString("support_phone", "")
+
+        return DashboardResponse(
+            status = status,
+            message = message,
+            primaryUsername = primaryUsername,
+            activeUsername = activeUsername,
+            linkedAccounts = linkedAccounts,
+            profile = profile,
+            activePlan = activePlan,
+            lastExpiredPlan = lastExpiredPlan,
+            notifications = notifications,
+            tpoints = tpoints,
+            streak = streak,
+            flashOffer = flashOffer,
+            latestTicket = latestTicket,
+            recentPayments = recentPayments,
+            supportPhone = supportPhone
+        )
+    }
+
+    private fun JsonObject.optObject(key: String): JsonObject? {
+        val el = get(key) ?: return null
+        return if (el.isJsonObject) el.asJsonObject else null
+    }
+
+    private fun JsonObject.optArray(key: String): com.google.gson.JsonArray? {
+        val el = get(key) ?: return null
+        return if (el.isJsonArray) el.asJsonArray else null
+    }
+
+    private fun JsonObject.optNullableString(key: String): String? {
+        val el = get(key) ?: return null
+        return el.asSafeString()
+    }
+
+    private fun JsonObject.optString(key: String, default: String = ""): String {
+        return optNullableString(key) ?: default
+    }
+
+    private fun JsonObject.optDouble(key: String, default: Double = 0.0): Double {
+        val el = get(key) ?: return default
+        return el.asSafeDouble() ?: default
+    }
+
+    private fun JsonObject.optInt(key: String, default: Int = 0): Int {
+        val el = get(key) ?: return default
+        return el.asSafeInt() ?: default
+    }
+
+    private fun JsonObject.optLong(key: String, default: Long = 0L): Long {
+        val el = get(key) ?: return default
+        return el.asSafeLong() ?: default
+    }
+
+    private fun JsonObject.optBoolean(key: String, default: Boolean = false): Boolean {
+        val el = get(key) ?: return default
+        return el.asSafeBoolean() ?: default
+    }
+
+    private fun JsonElement.asSafeString(): String? {
+        if (isJsonNull) return null
+        return if (isJsonPrimitive) asJsonPrimitive.asString else null
+    }
+
+    private fun JsonElement.asSafeDouble(): Double? {
+        if (isJsonNull || !isJsonPrimitive) return null
+        val p = asJsonPrimitive
+        return when {
+            p.isNumber -> runCatching { p.asDouble }.getOrNull()
+            p.isBoolean -> if (p.asBoolean) 1.0 else 0.0
+            p.isString -> p.asString.replace(",", "").trim().toDoubleOrNull()
+            else -> null
+        }
+    }
+
+    private fun JsonElement.asSafeLong(): Long? {
+        if (isJsonNull || !isJsonPrimitive) return null
+        val p = asJsonPrimitive
+        return when {
+            p.isNumber -> runCatching { p.asLong }.getOrNull()
+            p.isBoolean -> if (p.asBoolean) 1L else 0L
+            p.isString -> {
+                val cleaned = p.asString.replace(",", "").trim()
+                cleaned.toLongOrNull() ?: cleaned.toDoubleOrNull()?.toLong()
+            }
+            else -> null
+        }
+    }
+
+    private fun JsonElement.asSafeInt(): Int? {
+        return asSafeLong()?.toInt()
+    }
+
+    private fun JsonElement.asSafeBoolean(): Boolean? {
+        if (isJsonNull || !isJsonPrimitive) return null
+        val p = asJsonPrimitive
+        return when {
+            p.isBoolean -> p.asBoolean
+            p.isNumber -> runCatching { p.asDouble != 0.0 }.getOrNull()
+            p.isString -> when (p.asString.trim().lowercase()) {
+                "1", "true", "yes", "on" -> true
+                "0", "false", "no", "off", "" -> false
+                else -> p.asString.trim().toDoubleOrNull()?.let { it != 0.0 }
+            }
+            else -> null
         }
     }
 

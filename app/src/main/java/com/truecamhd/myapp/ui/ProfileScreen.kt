@@ -63,11 +63,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.truecamhd.myapp.BuildConfig
-import com.truecamhd.myapp.data.AccountSummary
 import com.truecamhd.myapp.data.ApiClient
 import com.truecamhd.myapp.data.DashboardResponse
 import com.truecamhd.myapp.data.UnauthorizedException
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 @Composable
 fun ProfileScreen(
@@ -88,14 +88,17 @@ fun ProfileScreen(
 
     var showEmailDialog by remember { mutableStateOf(false) }
     var showLogoutDialog by remember { mutableStateOf(false) }
-    var emailInput by remember { mutableStateOf(dashboard?.user?.email.orEmpty()) }
+    var emailInput by remember { mutableStateOf(dashboard?.profile?.resolvedEmail.orEmpty()) }
     var emailSaving by remember { mutableStateOf(false) }
     var emailError by remember { mutableStateOf<String?>(null) }
     var feedbackBanner by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
 
-    val user = dashboard?.user
-    val displayName = user?.displayName ?: fallbackUsername ?: "Customer"
-    val username = user?.username ?: fallbackUsername ?: "—"
+    val profile = dashboard?.profile
+    val displayName = profile?.displayName ?: fallbackUsername ?: "Customer"
+    val username = profile?.username?.takeIf { it.isNotBlank() }
+        ?: dashboard?.activeUsername?.takeIf { it.isNotBlank() }
+        ?: fallbackUsername
+        ?: "—"
     val initials = remember(displayName) {
         displayName.trim()
             .split(Regex("\\s+"))
@@ -105,11 +108,11 @@ fun ProfileScreen(
             .joinToString("")
             .ifBlank { "TC" }
     }
-    val phoneDisplay = user?.phone?.takeIf { it.isNotBlank() } ?: "Not linked"
-    val phoneVerified = dashboard?.resolvedPhoneVerified == true
-    val phoneLocked = dashboard?.resolvedPhoneLocked == true
-    val emailDisplay = user?.email?.takeIf { it.isNotBlank() } ?: "Not added"
-    val accounts = dashboard?.resolvedAccounts.orEmpty()
+    val phoneDisplay = profile?.resolvedPhone ?: "Not Set"
+    val phoneVerified = profile?.resolvedPhone != null
+    val phoneLocked = true
+    val emailDisplay = profile?.resolvedEmail ?: "Not Set"
+    val accounts = dashboard?.resolvedLinkedAccounts.orEmpty()
     val supportWhatsapp = dashboard?.resolvedSupportWhatsapp
 
     Column(
@@ -264,7 +267,7 @@ fun ProfileScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable {
-                            emailInput = user?.email.orEmpty()
+                            emailInput = profile?.resolvedEmail.orEmpty()
                             emailError = null
                             showEmailDialog = true
                         }
@@ -297,7 +300,7 @@ fun ProfileScreen(
                     )
                 }
 
-                if (dashboard != null) {
+                if (dashboard != null && dashboard.tpoints.isEnabled) {
                     HorizontalDivider(color = BorderSoft, modifier = Modifier.padding(horizontal = 16.dp))
                     Row(
                         modifier = Modifier
@@ -317,13 +320,17 @@ fun ProfileScreen(
                                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
                             )
                             Text(
-                                text = dashboard.loyalty?.tier?.takeIf { it.isNotBlank() }?.let { "$it member" }
-                                    ?: "Loyalty rewards",
+                                text = String.format(
+                                    Locale.US,
+                                    "Worth Rs. %.2f • Min redeem %.0f pts",
+                                    dashboard.tpoints.valueLkr,
+                                    dashboard.tpoints.minRedeemPoints
+                                ),
                                 style = MaterialTheme.typography.bodySmall.copy(color = TextSecondary)
                             )
                         }
                         Text(
-                            text = "${dashboard.resolvedPoints} pts",
+                            text = String.format(Locale.US, "%.2f pts", dashboard.tpoints.balance),
                             style = MaterialTheme.typography.titleMedium.copy(
                                 color = BrandNavy,
                                 fontWeight = FontWeight.Bold
@@ -337,12 +344,14 @@ fun ProfileScreen(
             if (accounts.isNotEmpty()) {
                 SectionHeader(title = "Linked Connections (${accounts.size})")
                 PremiumCard(cornerRadius = 20.dp, contentPadding = PaddingValues(0.dp)) {
-                    accounts.forEachIndexed { index, account ->
-                        val isSelected = account.resolvedId == activeAccountId
+                    accounts.forEachIndexed { index, accountId ->
+                        val isSelected = accountId == activeAccountId
+                        val isPrimary = accountId == dashboard?.primaryUsername
                         LinkedAccountRow(
-                            account = account,
+                            accountId = accountId,
+                            isPrimary = isPrimary,
                             isSelected = isSelected,
-                            onClick = { onSwitchAccount(account.resolvedId) }
+                            onClick = { onSwitchAccount(accountId) }
                         )
                         if (index < accounts.lastIndex) {
                             HorizontalDivider(
@@ -634,7 +643,8 @@ fun ProfileScreen(
 
 @Composable
 private fun LinkedAccountRow(
-    account: AccountSummary,
+    accountId: String,
+    isPrimary: Boolean,
     isSelected: Boolean,
     onClick: () -> Unit
 ) {
@@ -653,16 +663,18 @@ private fun LinkedAccountRow(
         )
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = account.resolvedTitle,
+                text = accountId,
                 style = MaterialTheme.typography.labelLarge.copy(
                     color = if (isSelected) BrandNavy else TextPrimary,
                     fontWeight = FontWeight.Bold
                 )
             )
             Text(
-                text = buildString {
-                    append(account.resolvedId)
-                    account.status?.takeIf { it.isNotBlank() }?.let { append(" • $it") }
+                text = when {
+                    isSelected && isPrimary -> "Primary • Active"
+                    isPrimary -> "Primary account"
+                    isSelected -> "Active connection"
+                    else -> "Linked account"
                 },
                 style = MaterialTheme.typography.bodySmall.copy(color = TextSecondary)
             )

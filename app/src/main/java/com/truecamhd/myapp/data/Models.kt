@@ -50,143 +50,136 @@ data class UserSummary(
             ?: "Customer"
 }
 
-data class AccountSummary(
-    @SerializedName("id") val id: String? = null,
-    @SerializedName("account") val account: String? = null,
-    @SerializedName("account_no") val accountNo: String? = null,
-    @SerializedName("account_id") val accountId: String? = null,
-    @SerializedName("label") val label: String? = null,
-    @SerializedName("name") val name: String? = null,
-    @SerializedName("plan") val plan: String? = null,
-    @SerializedName("package_name") val packageName: String? = null,
-    @SerializedName("status") val status: String? = null,
-    @SerializedName("expiry_date") val expiryDate: String? = null,
-    @SerializedName("expires_at") val expiresAt: String? = null,
-    @SerializedName("balance") val balance: String? = null,
-    @SerializedName("monthly_fee") val monthlyFee: String? = null,
-    @SerializedName("days_left") val daysLeft: Int? = null,
-    @SerializedName("decoder_no") val decoderNo: String? = null,
-    @SerializedName("is_active") val isActive: Boolean? = null
+data class DashboardProfile(
+    @SerializedName("username") val username: String = "",
+    @SerializedName("name") val name: String = "Not Set",
+    @SerializedName("email") val email: String = "Not Set",
+    @SerializedName("phone") val phone: String = "Not Set",
+    @SerializedName("note") val note: String = ""
 ) {
-    val resolvedId: String
-        get() = listOfNotNull(id, account, accountNo, accountId)
-            .firstOrNull { it.isNotBlank() }
-            ?: ""
+    val displayName: String
+        get() = name.takeIf { it.isNotBlank() && !it.equals("Not Set", ignoreCase = true) }
+            ?: username.takeIf { it.isNotBlank() }
+            ?: "Customer"
 
-    val resolvedTitle: String
-        get() = listOfNotNull(label, packageName, plan, name, resolvedId.takeIf { it.isNotBlank() })
-            .firstOrNull { it.isNotBlank() }
-            ?: "Connection"
+    val resolvedEmail: String?
+        get() = email.takeIf { it.isNotBlank() && !it.equals("Not Set", ignoreCase = true) }
 
-    val resolvedExpiry: String
-        get() = listOfNotNull(expiryDate, expiresAt)
-            .firstOrNull { it.isNotBlank() }
-            ?: "—"
+    val resolvedPhone: String?
+        get() = phone.takeIf { it.isNotBlank() && !it.equals("Not Set", ignoreCase = true) }
 }
 
-data class PromoBanner(
-    @SerializedName("enabled") val enabled: Boolean? = null,
-    @SerializedName("title") val title: String? = null,
-    @SerializedName("subtitle") val subtitle: String? = null,
-    @SerializedName("message") val message: String? = null,
-    @SerializedName("badge") val badge: String? = null,
-    @SerializedName("cta_text") val ctaText: String? = null,
-    @SerializedName("cta_url") val ctaUrl: String? = null,
-    @SerializedName("image_url") val imageUrl: String? = null,
-    @SerializedName("bg_color") val bgColor: String? = null
+data class ActivePlan(
+    @SerializedName("package_name") val packageName: String = "Unknown",
+    @SerializedName("plan_amount") val planAmount: String = "0.00",
+    @SerializedName("expired_date_full") val expiredDateFull: String = "N/A",
+    @SerializedName("progress") val progress: Int = 0,
+    @SerializedName("remaining_balance") val remainingBalance: Double = 0.0,
+    @SerializedName("average_daily_cost") val averageDailyCost: Double = 0.0,
+    @SerializedName("days_left") val daysLeft: Int = 0,
+    @SerializedName("latest_note") val latestNote: String = "",
+    @SerializedName("next_billing_date") val nextBillingDate: String = "N/A",
+    @SerializedName("remaining_seconds") val remainingSeconds: Long = 0L
+)
+
+data class LastExpiredPlan(
+    @SerializedName("package_name") val packageName: String = "Unknown",
+    @SerializedName("expired_date_full") val expiredDateFull: String = "N/A"
+)
+
+data class DashboardNotifications(
+    @SerializedName("global") val global: String? = null,
+    @SerializedName("personal") val personal: String? = null
+)
+
+data class TPointsInfo(
+    @SerializedName("balance") val balance: Double = 0.0,
+    @SerializedName("point_value_lkr") val pointValueLkr: Double = 1.0,
+    @SerializedName("min_redeem_points") val minRedeemPoints: Double = 5.0,
+    @SerializedName("is_enabled") val isEnabled: Boolean = true
+) {
+    val valueLkr: Double
+        get() = balance * pointValueLkr
+
+    val canRedeem: Boolean
+        get() = isEnabled && balance >= minRedeemPoints && balance > 0.0
+}
+
+data class StreakInfo(
+    @SerializedName("current_streak") val currentStreak: Int = 0,
+    @SerializedName("claimed_today") val claimedToday: Boolean = false,
+    @SerializedName("next_streak_day") val nextStreakDay: Int = 1
+)
+
+data class StreakSettings(
+    @SerializedName("is_enabled") val isEnabled: Int = 1,
+    @SerializedName("rewards") val rewards: List<Double> = listOf(0.10, 0.15, 0.20, 0.25, 0.30, 0.35, 0.40)
+) {
+    val enabled: Boolean
+        get() = isEnabled == 1
+}
+
+data class DailyStreak(
+    @SerializedName("info") val info: StreakInfo = StreakInfo(),
+    @SerializedName("settings") val settings: StreakSettings = StreakSettings()
 )
 
 data class FlashOffer(
-    @SerializedName("enabled") val enabled: Boolean? = null,
-    @SerializedName("id") val id: String? = null,
-    @SerializedName("title") val title: String? = null,
-    @SerializedName("description") val description: String? = null,
-    @SerializedName("price") val price: String? = null,
-    @SerializedName("original_price") val originalPrice: String? = null,
-    @SerializedName("discount") val discount: String? = null,
-    @SerializedName("discount_label") val discountLabel: String? = null,
-    @SerializedName("ends_at") val endsAt: String? = null,
-    @SerializedName("expires_in_seconds") val expiresInSeconds: Long? = null,
-    @SerializedName("whatsapp") val whatsapp: String? = null,
-    @SerializedName("whatsapp_message") val whatsappMessage: String? = null,
-    @SerializedName("share_text") val shareText: String? = null,
-    @SerializedName("cta_url") val ctaUrl: String? = null
+    @SerializedName("id") val id: Int = 0,
+    @SerializedName("title") val title: String = "Flash Offer",
+    @SerializedName("description") val description: String = "",
+    @SerializedName("expires_at") val expiresAt: String = "",
+    @SerializedName("remaining_seconds") val remainingSeconds: Long = 0L,
+    @SerializedName("is_claimed") val isClaimed: Boolean = false,
+    @SerializedName("claim_code") val claimCode: String? = null,
+    @SerializedName("claim_status") val claimStatus: String? = null
 )
 
-data class RechargeInfo(
-    @SerializedName("qr_base64") val qrBase64: String? = null,
-    @SerializedName("qr_url") val qrUrl: String? = null,
-    @SerializedName("reference") val reference: String? = null,
-    @SerializedName("bank_name") val bankName: String? = null,
-    @SerializedName("account_name") val accountName: String? = null,
-    @SerializedName("bank_account_no") val bankAccountNo: String? = null,
-    @SerializedName("branch") val branch: String? = null,
-    @SerializedName("whatsapp") val whatsapp: String? = null,
-    @SerializedName("instructions") val instructions: String? = null,
-    @SerializedName("suggested_amounts") val suggestedAmounts: List<Int>? = null
+data class LatestTicket(
+    @SerializedName("formatted_id") val formattedId: String = "",
+    @SerializedName("channels") val channels: String = "",
+    @SerializedName("error_type") val errorType: String = "",
+    @SerializedName("status") val status: String = "Pending",
+    @SerializedName("admin_reply") val adminReply: String? = null,
+    @SerializedName("created_at") val createdAt: String = ""
 )
 
-data class LoyaltyInfo(
-    @SerializedName("points") val points: Int? = null,
-    @SerializedName("tpoints") val tpoints: Int? = null,
-    @SerializedName("tier") val tier: String? = null,
-    @SerializedName("value_lkr") val valueLkr: String? = null,
-    @SerializedName("min_redeem") val minRedeem: Int? = null,
-    @SerializedName("can_redeem") val canRedeem: Boolean? = null
-) {
-    val resolvedPoints: Int
-        get() = points ?: tpoints ?: 0
-}
-
-data class AnnouncementItem(
-    @SerializedName("id") val id: String? = null,
-    @SerializedName("title") val title: String? = null,
-    @SerializedName("message") val message: String? = null,
-    @SerializedName("date") val date: String? = null,
-    @SerializedName("type") val type: String? = null
+data class RecentPayment(
+    @SerializedName("package_name") val packageName: String = "Plan",
+    @SerializedName("amount") val amount: Double = 0.0,
+    @SerializedName("method") val method: String = "",
+    @SerializedName("entry_date") val entryDate: String = "",
+    @SerializedName("expired_date") val expiredDate: String = "",
+    @SerializedName("note") val note: String = ""
 )
 
 data class DashboardResponse(
-    @SerializedName("status") val status: String? = null,
-    @SerializedName("success") val success: Boolean? = null,
+    @SerializedName("status") val status: String = "",
     @SerializedName("message") val message: String? = null,
-    @SerializedName("user") val user: UserSummary? = null,
-    @SerializedName("account") val account: AccountSummary? = null,
-    @SerializedName("active_account") val activeAccountId: String? = null,
-    @SerializedName("accounts") val accounts: List<AccountSummary>? = null,
-    @SerializedName("loyalty") val loyalty: LoyaltyInfo? = null,
-    @SerializedName("tpoints") val tpoints: Int? = null,
-    @SerializedName("points") val points: Int? = null,
-    @SerializedName("promo_banner") val promoBanner: PromoBanner? = null,
+    @SerializedName("primary_username") val primaryUsername: String = "",
+    @SerializedName("active_username") val activeUsername: String = "",
+    @SerializedName("linked_accounts") val linkedAccounts: List<String> = emptyList(),
+    @SerializedName("profile") val profile: DashboardProfile = DashboardProfile(),
+    @SerializedName("active_plan") val activePlan: ActivePlan? = null,
+    @SerializedName("last_expired_plan") val lastExpiredPlan: LastExpiredPlan? = null,
+    @SerializedName("notifications") val notifications: DashboardNotifications = DashboardNotifications(),
+    @SerializedName("tpoints") val tpoints: TPointsInfo = TPointsInfo(),
+    @SerializedName("streak") val streak: DailyStreak = DailyStreak(),
     @SerializedName("flash_offer") val flashOffer: FlashOffer? = null,
-    @SerializedName("recharge") val recharge: RechargeInfo? = null,
-    @SerializedName("announcements") val announcements: List<AnnouncementItem>? = null,
-    @SerializedName("support_whatsapp") val supportWhatsapp: String? = null,
-    @SerializedName("whatsapp") val whatsapp: String? = null,
-    @SerializedName("phone_verified") val phoneVerified: Boolean? = null,
-    @SerializedName("phone_locked") val phoneLocked: Boolean? = null
+    @SerializedName("latest_ticket") val latestTicket: LatestTicket? = null,
+    @SerializedName("recent_payments") val recentPayments: List<RecentPayment> = emptyList(),
+    @SerializedName("support_phone") val supportPhone: String = ""
 ) {
     val isSuccess: Boolean
-        get() = success == true || status.equals("success", ignoreCase = true) || account != null || !accounts.isNullOrEmpty()
-
-    val resolvedAccounts: List<AccountSummary>
-        get() = accounts?.filter { it.resolvedId.isNotBlank() }.orEmpty()
-
-    val resolvedActiveAccount: AccountSummary?
-        get() = account ?: resolvedAccounts.firstOrNull { it.resolvedId == activeAccountId } ?: resolvedAccounts.firstOrNull()
-
-    val resolvedPoints: Int
-        get() = loyalty?.resolvedPoints ?: tpoints ?: points ?: 0
+        get() = status.equals("success", ignoreCase = true)
 
     val resolvedSupportWhatsapp: String?
-        get() = listOfNotNull(supportWhatsapp, whatsapp, recharge?.whatsapp, flashOffer?.whatsapp)
-            .firstOrNull { it.isNotBlank() }
+        get() = supportPhone.takeIf { it.isNotBlank() }
 
-    val resolvedPhoneVerified: Boolean
-        get() = phoneVerified ?: user?.phoneVerified ?: false
-
-    val resolvedPhoneLocked: Boolean
-        get() = phoneLocked ?: user?.phoneLocked ?: true
+    val resolvedLinkedAccounts: List<String>
+        get() = linkedAccounts.filter { it.isNotBlank() }.ifEmpty {
+            listOfNotNull(activeUsername.takeIf { it.isNotBlank() }, primaryUsername.takeIf { it.isNotBlank() }).distinct()
+        }
 }
 
 data class ChannelItem(
