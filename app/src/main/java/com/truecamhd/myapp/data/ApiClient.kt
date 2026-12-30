@@ -1,0 +1,327 @@
+package com.truecamhd.myapp.data
+
+import com.google.gson.Gson
+import com.google.gson.GsonBuilder
+import com.google.gson.JsonElement
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import com.google.gson.Strictness
+import com.truecamhd.myapp.BuildConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.CacheControl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+/**
+ * Thread-safe OkHttp + Gson client for all My truecamhd backend API contracts.
+ * All network operations run strictly on Dispatchers.IO.
+ */
+object ApiClient {
+
+    private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+    val gson: Gson = GsonBuilder()
+        .setStrictness(Strictness.LENIENT)
+        .create()
+
+    val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .writeTimeout(25, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .build()
+
+    private val noCacheControl: CacheControl = CacheControl.Builder()
+        .noCache()
+        .noStore()
+        .build()
+
+    /**
+     * POST login.php — authenticates user and returns Bearer token.
+     */
+    suspend fun login(
+        username: String,
+        password: String,
+        deviceName: String
+    ): LoginResponse = withContext(Dispatchers.IO) {
+        val payload = LoginRequest(
+            username = username.trim(),
+            password = password,
+            deviceName = deviceName.ifBlank { "Android Device" }
+        )
+        val request = Request.Builder()
+            .url("${BuildConfig.API_BASE_URL}login.php")
+            .post(gson.toJson(payload).toRequestBody(JSON_MEDIA_TYPE))
+            .header("Accept", "application/json")
+            .build()
+
+        executeAndParse(request, LoginResponse::class.java, allowUnauthorizedAsError = true)
+    }
+
+    /**
+     * GET dashboard.php — optionally scoped to ?account=<id>.
+     * Throws UnauthorizedException on HTTP 401.
+     */
+    suspend fun getDashboard(
+        token: String,
+        account: String? = null
+    ): DashboardResponse = withContext(Dispatchers.IO) {
+        val base = "${BuildConfig.API_BASE_URL}dashboard.php".toHttpUrlOrNull()
+            ?: throw ApiException("Invalid dashboard URL configuration.")
+        val urlBuilder = base.newBuilder()
+        if (!account.isNullOrBlank()) {
+            urlBuilder.addQueryParameter("account", account.trim())
+        }
+
+        val request = Request.Builder()
+            .url(urlBuilder.build())
+            .get()
+            .header("Authorization", "Bearer $token")
+            .header("Accept", "application/json")
+            .cacheControl(noCacheControl)
+            .build()
+
+        executeAndParse(request, DashboardResponse::class.java)
+    }
+
+    /**
+     * GET channels.php — returns channel lineup list.
+     * Supports both `{ channels: [...] }` wrapper and raw JSON array `[...]` defensively.
+     */
+    suspend fun getChannels(token: String): ChannelsResponse = withContext(Dispatchers.IO) {
+        val request = Request.Builder()
+            .url("${BuildConfig.API_BASE_URL}channels.php")
+            .get()
+            .header("Authorization", "Bearer $token")
+            .header("Accept", "application/json")
+            .build()
+
+        val bodyString = executeRaw(request, allowUnauthorizedAsError = false)
+        val parsedElement: JsonElement = runCatching { JsonParser.parseString(bodyString) }
+            .getOrElse { throw ApiException("Unable to parse channel lineup response.", cause = it) }
+
+        if (parsedElement.isJsonArray) {
+            val items = gson.fromJson(parsedElement, Array<ChannelItem>::class.java)?.toList().orEmpty()
+            ChannelsResponse(status = "success", success = true, channels = items, total = items.size)
+        } else {
+            gson.fromJson(parsedElement, ChannelsResponse::class.java)
+                ?: ChannelsResponse(status = "success", channels = emptyList())
+        }
+    }
+
+    /**
+     * POST actions.php — submits issue reports, TPoints redeem requests, email updates, and account actions.
+     */
+    suspend fun performAction(
+        token: String,
+        action: String,
+        account: String? = null,
+        extra: Map<String, Any?> = emptyMap()
+    ): ActionResponse = withContext(Dispatchers.IO) {
+        val body = JsonObject().apply {
+            addProperty("action", action)
+            if (!account.isNullOrBlank()) {
+                addProperty("account", account.trim())
+            }
+            extra.forEach { (key, value) ->
+                addDynamicProperty(this, key, value)
+            }
+        }
+
+        val request = Request.Builder()
+            .url("${BuildConfig.API_BASE_URL}actions.php")
+            .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .header("Authorization", "Bearer $token")
+            .header("Accept", "application/json")
+            .build()
+
+        executeAndParse(request, ActionResponse::class.java)
+    }
+
+    /**
+     * POST sms_verify.php — handles the multi-step eSMS OTP verification / phone change flow.
+     */
+    suspend fun smsVerify(
+        token: String,
+        account: String? = null,
+        extra: Map<String, Any?> = emptyMap()
+    ): SmsVerifyResponse = withContext(Dispatchers.IO) {
+        val body = JsonObject().apply {
+            if (!account.isNullOrBlank()) {
+                addProperty("account", account.trim())
+            }
+            extra.forEach { (key, value) ->
+                addDynamicProperty(this, key, value)
+            }
+        }
+
+        val request = Request.Builder()
+            .url("${BuildConfig.API_BASE_URL}sms_verify.php")
+            .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .header("Authorization", "Bearer $token")
+            .header("Accept", "application/json")
+            .cacheControl(noCacheControl)
+            .build()
+
+        executeAndParse(request, SmsVerifyResponse::class.java)
+    }
+
+    /**
+     * GET {WEB_BASE_URL}track_api.php?tracking_number=<CODE>&_=<timestamp>
+     */
+    suspend fun trackOrder(trackingNumber: String): TrackApiResponse = withContext(Dispatchers.IO) {
+        val cleaned = trackingNumber.trim().uppercase()
+        val url = "${BuildConfig.WEB_BASE_URL}track_api.php".toHttpUrlOrNull()
+            ?.newBuilder()
+            ?.addQueryParameter("tracking_number", cleaned)
+            ?.addQueryParameter("_", System.currentTimeMillis().toString())
+            ?.build()
+            ?: throw ApiException("Invalid tracking URL configuration.")
+
+        val request = Request.Builder()
+            .url(url)
+            .get()
+            .header("Accept", "application/json")
+            .cacheControl(noCacheControl)
+            .build()
+
+        executeAndParse(request, TrackApiResponse::class.java, allowUnauthorizedAsError = true)
+    }
+
+    /**
+     * GET maintenance.php?_=<timestamp> — unauthenticated, no-cache.
+     * Safely defaults to enabled = false on any network or HTTP error.
+     */
+    suspend fun checkMaintenance(): MaintenanceStatus = withContext(Dispatchers.IO) {
+        try {
+            val url = "${BuildConfig.API_BASE_URL}maintenance.php?_=${System.currentTimeMillis()}"
+            val request = Request.Builder()
+                .url(url)
+                .get()
+                .header("Accept", "application/json")
+                .header("Cache-Control", "no-cache, no-store, must-revalidate")
+                .header("Pragma", "no-cache")
+                .cacheControl(noCacheControl)
+                .build()
+
+            httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    return@withContext MaintenanceStatus(enabled = false)
+                }
+                val body = response.body?.string().orEmpty()
+                if (body.isBlank()) {
+                    return@withContext MaintenanceStatus(enabled = false)
+                }
+                val parsed = gson.fromJson(body, MaintenanceStatus::class.java)
+                parsed ?: MaintenanceStatus(enabled = false)
+            }
+        } catch (_: Exception) {
+            MaintenanceStatus(enabled = false)
+        }
+    }
+
+    /**
+     * GET update.php?_=<timestamp> — unauthenticated, no-cache.
+     * Returns null on network/HTTP/parse failure so AppUpdater can fall back to GitHub Releases.
+     */
+    suspend fun checkServerUpdate(): ServerUpdateResponse? = withContext(Dispatchers.IO) {
+        try {
+            val url = "${BuildConfig.API_BASE_URL}update.php?_=${System.currentTimeMillis()}"
+            val request = Request.Builder()
+                .url(url)
+                .get()
+                .header("Accept", "application/json")
+                .header("Cache-Control", "no-cache, no-store, must-revalidate")
+                .header("Pragma", "no-cache")
+                .cacheControl(noCacheControl)
+                .build()
+
+            httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@withContext null
+                val body = response.body?.string().orEmpty()
+                if (body.isBlank()) return@withContext null
+                gson.fromJson(body, ServerUpdateResponse::class.java)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun <T> executeAndParse(
+        request: Request,
+        clazz: Class<T>,
+        allowUnauthorizedAsError: Boolean = false
+    ): T {
+        val raw = executeRaw(request, allowUnauthorizedAsError)
+        return try {
+            gson.fromJson(raw, clazz)
+                ?: throw ApiException("Empty response from server.")
+        } catch (e: ApiException) {
+            throw e
+        } catch (e: Exception) {
+            throw ApiException("Unexpected response format from server.", cause = e)
+        }
+    }
+
+    private fun executeRaw(
+        request: Request,
+        allowUnauthorizedAsError: Boolean
+    ): String {
+        val response = try {
+            httpClient.newCall(request).execute()
+        } catch (e: IOException) {
+            throw ApiException("Network error. Please check your internet connection.", cause = e)
+        }
+
+        response.use { res ->
+            val rawBody = res.body?.string().orEmpty()
+
+            if (res.code == 401 && !allowUnauthorizedAsError) {
+                throw UnauthorizedException(extractServerMessage(rawBody) ?: "Session expired. Please sign in again.")
+            }
+
+            if (!res.isSuccessful) {
+                val serverMsg = extractServerMessage(rawBody)
+                throw ApiException(
+                    message = serverMsg ?: "Request failed (HTTP ${res.code}). Please try again.",
+                    statusCode = res.code
+                )
+            }
+
+            if (rawBody.isBlank()) {
+                throw ApiException("Empty response received from server.", statusCode = res.code)
+            }
+
+            return rawBody
+        }
+    }
+
+    private fun extractServerMessage(rawBody: String): String? {
+        if (rawBody.isBlank()) return null
+        return runCatching {
+            val obj = JsonParser.parseString(rawBody).asJsonObject
+            listOf("message", "error", "detail")
+                .mapNotNull { key ->
+                    obj.get(key)?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString?.takeIf { it.isNotBlank() }
+                }
+                .firstOrNull()
+        }.getOrNull()
+    }
+
+    private fun addDynamicProperty(target: JsonObject, key: String, value: Any?) {
+        when (value) {
+            null -> Unit
+            is String -> target.addProperty(key, value)
+            is Number -> target.addProperty(key, value)
+            is Boolean -> target.addProperty(key, value)
+            is Char -> target.addProperty(key, value)
+            else -> target.add(key, gson.toJsonTree(value))
+        }
+    }
+}
