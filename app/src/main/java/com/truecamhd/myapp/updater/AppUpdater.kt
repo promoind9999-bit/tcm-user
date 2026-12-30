@@ -55,13 +55,15 @@ object AppUpdater {
             !serverUpdate.version.isNullOrBlank()
         ) {
             if (isNewerVersion(serverUpdate.version, currentVersion)) {
+                val parsedBytes = parseByteCount(serverUpdate.apkSize)
                 return@withContext UpdateInfo(
                     version = cleanVersionString(serverUpdate.version),
                     apkUrl = serverUpdate.apkUrl.trim(),
-                    apkSize = serverUpdate.apkSize?.takeIf { it.isNotBlank() },
+                    apkSize = formatApkSize(serverUpdate.apkSize),
                     releaseNotes = serverUpdate.releaseNotes?.takeIf { it.isNotBlank() }
                         ?: "Bug fixes and performance improvements.",
-                    source = "cPanel"
+                    source = "cPanel",
+                    apkSizeBytes = parsedBytes
                 )
             }
             // Server bridge responded successfully and app is already up to date.
@@ -97,13 +99,15 @@ object AppUpdater {
                 val remoteTag = release.tagName ?: release.name ?: return null
                 if (!isNewerVersion(remoteTag, currentVersion)) return null
 
+                val assetBytes = apkAsset.size?.takeIf { it > 0L }
                 UpdateInfo(
                     version = cleanVersionString(remoteTag),
                     apkUrl = apkAsset.browserDownloadUrl!!.trim(),
-                    apkSize = apkAsset.size?.takeIf { it > 0L }?.let { formatBytes(it) },
+                    apkSize = assetBytes?.let { formatBytes(it) },
                     releaseNotes = release.body?.takeIf { it.isNotBlank() }
                         ?: "Bug fixes and performance improvements.",
-                    source = "GitHub"
+                    source = "GitHub",
+                    apkSizeBytes = assetBytes
                 )
             }
         } catch (_: Exception) {
@@ -147,10 +151,12 @@ object AppUpdater {
     /**
      * Downloads the APK into context.cacheDir/updates/my-truecamhd-update.apk
      * via an atomic temp file and reports live progress.
+     * Falls back to expectedTotalBytes when the server omits Content-Length.
      */
     suspend fun downloadApk(
         context: Context,
         apkUrl: String,
+        expectedTotalBytes: Long? = null,
         onProgress: (DownloadProgress) -> Unit
     ): File = withContext(Dispatchers.IO) {
         val updatesDir = File(context.cacheDir, UPDATE_DIR_NAME)
@@ -171,67 +177,93 @@ object AppUpdater {
             .cacheControl(noCacheControl)
             .build()
 
-        ApiClient.httpClient.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) {
-                throw IOException("Failed to download update (HTTP ${response.code}).")
-            }
+        try {
+            ApiClient.httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw IOException("Failed to download update (HTTP ${response.code}).")
+                }
 
-            val body = response.body ?: throw IOException("Update server returned an empty file.")
-            val totalBytes = body.contentLength()
+                val body = response.body ?: throw IOException("Update server returned an empty file.")
+                val contentLength = body.contentLength()
+                val totalBytes = when {
+                    contentLength > 0L -> contentLength
+                    expectedTotalBytes != null && expectedTotalBytes > 0L -> expectedTotalBytes
+                    else -> -1L
+                }
 
-            body.byteStream().use { input ->
-                FileOutputStream(tempFile).use { output ->
-                    val buffer = ByteArray(16 * 1024)
-                    var bytesReadTotal = 0L
-                    var lastReportedPercent = -1
-                    var lastReportTime = 0L
+                body.byteStream().use { input ->
+                    FileOutputStream(tempFile).use { output ->
+                        val buffer = ByteArray(16 * 1024)
+                        var bytesReadTotal = 0L
+                        var lastReportedPercent = -1
+                        var lastReportTime = 0L
 
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read == -1) break
-                        output.write(buffer, 0, read)
-                        bytesReadTotal += read
+                        while (true) {
+                            kotlinx.coroutines.currentCoroutineContext().let { ctx ->
+                                if (!ctx[kotlinx.coroutines.Job]?.isActive.let { it != false }) {
+                                    throw kotlinx.coroutines.CancellationException("Update download cancelled.")
+                                }
+                            }
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            output.write(buffer, 0, read)
+                            bytesReadTotal += read
 
-                        val now = System.currentTimeMillis()
-                        val percent = if (totalBytes > 0L) {
-                            ((bytesReadTotal * 100L) / totalBytes).toInt().coerceIn(0, 100)
-                        } else {
-                            -1
-                        }
+                            val now = System.currentTimeMillis()
+                            val percent = if (totalBytes > 0L) {
+                                ((bytesReadTotal * 100L) / totalBytes).toInt().coerceIn(0, 99)
+                            } else {
+                                -1
+                            }
 
-                        if (percent != lastReportedPercent || now - lastReportTime >= 150L) {
-                            lastReportedPercent = percent
-                            lastReportTime = now
-                            withContext(Dispatchers.Main) {
-                                onProgress(
-                                    DownloadProgress(
-                                        bytesRead = bytesReadTotal,
-                                        totalBytes = totalBytes,
-                                        percent = if (percent < 0) 0 else percent
+                            if (percent != lastReportedPercent || now - lastReportTime >= 120L) {
+                                lastReportedPercent = percent
+                                lastReportTime = now
+                                withContext(Dispatchers.Main) {
+                                    onProgress(
+                                        DownloadProgress(
+                                            bytesRead = bytesReadTotal,
+                                            totalBytes = totalBytes,
+                                            percent = if (percent < 0) 0 else percent
+                                        )
                                     )
-                                )
+                                }
                             }
                         }
+                        output.flush()
                     }
-                    output.flush()
                 }
-            }
 
-            if (targetFile.exists()) {
-                targetFile.delete()
-            }
-            if (!tempFile.renameTo(targetFile)) {
-                tempFile.copyTo(targetFile, overwrite = true)
-                tempFile.delete()
-            }
+                if (targetFile.exists()) {
+                    targetFile.delete()
+                }
+                if (!tempFile.renameTo(targetFile)) {
+                    tempFile.copyTo(targetFile, overwrite = true)
+                    tempFile.delete()
+                }
 
-            val finalSize = targetFile.length()
-            withContext(Dispatchers.Main) {
-                onProgress(DownloadProgress(bytesRead = finalSize, totalBytes = finalSize, percent = 100))
-            }
+                val finalSize = targetFile.length()
+                withContext(Dispatchers.Main) {
+                    onProgress(DownloadProgress(bytesRead = finalSize, totalBytes = finalSize, percent = 100))
+                }
 
-            targetFile
+                targetFile
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            if (tempFile.exists()) tempFile.delete()
+            throw e
+        } catch (e: Exception) {
+            if (tempFile.exists()) tempFile.delete()
+            throw e
         }
+    }
+
+    /**
+     * Checks whether this app can request APK package installations on Android 8+.
+     */
+    fun canInstallPackages(context: Context): Boolean {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+            context.packageManager.canRequestPackageInstalls()
     }
 
     /**
@@ -239,13 +271,11 @@ object AppUpdater {
      * Returns true if installation intent was launched, false if user was directed to Settings first.
      */
     fun installApk(context: Context, apkFile: File): Boolean {
-        if (!apkFile.exists()) {
-            throw IOException("Downloaded APK file could not be found.")
+        if (!apkFile.exists() || apkFile.length() <= 0L) {
+            throw IOException("Downloaded APK file could not be found. Please download the update again.")
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-            !context.packageManager.canRequestPackageInstalls()
-        ) {
+        if (!canInstallPackages(context)) {
             val settingsIntent = Intent(
                 Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                 Uri.parse("package:${context.packageName}")
@@ -273,6 +303,33 @@ object AppUpdater {
 
     fun getCachedApkFile(context: Context): File {
         return File(File(context.cacheDir, UPDATE_DIR_NAME), UPDATE_APK_NAME)
+    }
+
+    /**
+     * Parses raw byte count strings (e.g. "11468763", "11,468,763", "11468763.0") safely.
+     * Returns null if the string already carries units like "10.9 MB" or is invalid.
+     */
+    fun parseByteCount(raw: String?): Long? {
+        val cleaned = raw?.replace(",", "")?.trim().orEmpty()
+        if (cleaned.isBlank()) return null
+        if (!cleaned.matches(Regex("^\\d+(\\.\\d+)?$"))) return null
+        return cleaned.toDoubleOrNull()?.toLong()?.takeIf { it > 0L }
+    }
+
+    /**
+     * Formats an API-provided apk_size field into human-readable units.
+     * Converts raw byte counts (e.g. "11468763") into "10.9 MB",
+     * while preserving already-formatted strings like "10.9 MB".
+     */
+    fun formatApkSize(raw: String?): String? {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isBlank()) return null
+        val byteCount = parseByteCount(trimmed)
+        return if (byteCount != null) {
+            formatBytes(byteCount)
+        } else {
+            trimmed
+        }
     }
 
     fun formatBytes(bytes: Long): String {

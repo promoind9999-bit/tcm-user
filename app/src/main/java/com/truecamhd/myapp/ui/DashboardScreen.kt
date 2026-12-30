@@ -2213,13 +2213,34 @@ private fun RechargeQrSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     val presets = remember { listOf(500, 1000, 1500, 2500) }
-    var selectedAmount by remember { mutableStateOf(presets.first().toString()) }
+    var selectedPreset by remember { mutableStateOf<Int?>(presets.first()) }
+    var customAmountText by remember { mutableStateOf("") }
     var paymentRef by remember { mutableStateOf("") }
+
+    val customAmountValue: Double? = remember(customAmountText) {
+        val cleaned = customAmountText.replace(",", "").trim()
+        if (cleaned.isBlank()) null else cleaned.toDoubleOrNull()
+    }
+    val hasCustomInput = customAmountText.isNotBlank()
+    val effectiveAmountValue: Double? = if (hasCustomInput) {
+        customAmountValue
+    } else {
+        selectedPreset?.toDouble()
+    }
+    val isAmountValid = effectiveAmountValue != null && effectiveAmountValue > 0.0
+    val formattedAmount: String = remember(effectiveAmountValue) {
+        val v = effectiveAmountValue ?: 0.0
+        if (v % 1.0 == 0.0) {
+            v.toLong().toString()
+        } else {
+            String.format(Locale.US, "%.2f", v)
+        }
+    }
 
     val receiptMessage = buildString {
         append("Hello TrueCamHD, I completed a recharge.\n")
         append("Account: ${activeAccountId ?: "—"}\n")
-        append("Amount: Rs. $selectedAmount")
+        append("Amount: Rs. $formattedAmount")
         if (paymentRef.isNotBlank()) append("\nReference: ${paymentRef.trim()}")
     }
 
@@ -2319,11 +2340,13 @@ private fun RechargeQrSheet(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 presets.forEach { preset ->
-                    val valStr = preset.toString()
-                    val selected = selectedAmount == valStr
+                    val selected = selectedPreset == preset
                     FilterChip(
                         selected = selected,
-                        onClick = { selectedAmount = valStr },
+                        onClick = {
+                            selectedPreset = preset
+                            customAmountText = ""
+                        },
                         label = {
                             Text(
                                 text = "Rs. $preset",
@@ -2341,6 +2364,55 @@ private fun RechargeQrSheet(
                     )
                 }
             }
+
+            OutlinedTextField(
+                value = customAmountText,
+                onValueChange = { raw ->
+                    // Allow digits and at most one decimal point
+                    val filtered = buildString {
+                        var hasDot = false
+                        for (ch in raw) {
+                            when {
+                                ch.isDigit() -> append(ch)
+                                ch == '.' && !hasDot -> {
+                                    hasDot = true
+                                    append(ch)
+                                }
+                            }
+                        }
+                    }.take(9)
+                    customAmountText = filtered
+                    val parsed = filtered.toDoubleOrNull()
+                    selectedPreset = if (filtered.isBlank()) {
+                        presets.first()
+                    } else {
+                        presets.firstOrNull { parsed != null && parsed == it.toDouble() }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Or Enter Custom Amount (LKR)") },
+                placeholder = { Text("e.g. 750") },
+                prefix = {
+                    Text(
+                        text = "Rs. ",
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            color = BrandNavy,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    )
+                },
+                isError = hasCustomInput && !isAmountValid,
+                supportingText = if (hasCustomInput && !isAmountValid) {
+                    { Text("Please enter a valid amount greater than 0.") }
+                } else null,
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = BrandBlue,
+                    unfocusedBorderColor = BorderSoft
+                )
+            )
 
             OutlinedTextField(
                 value = paymentRef,
@@ -2361,6 +2433,7 @@ private fun RechargeQrSheet(
                     onClick = {
                         openWhatsApp(context, supportWhatsapp, receiptMessage)
                     },
+                    enabled = isAmountValid,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(50.dp),
@@ -2387,11 +2460,15 @@ private fun RechargeQrSheet(
                 onClick = {
                     copyToClipboard(context, "Recharge details", receiptMessage)
                 },
+                enabled = isAmountValid,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp),
                 shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, BrandBlue.copy(alpha = 0.5f)),
+                border = BorderStroke(
+                    1.dp,
+                    if (isAmountValid) BrandBlue.copy(alpha = 0.5f) else BorderSoft
+                ),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = BrandBlue)
             ) {
                 Icon(

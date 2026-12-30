@@ -367,7 +367,8 @@ data class UpdateInfo(
     val apkUrl: String,
     val apkSize: String?,
     val releaseNotes: String?,
-    val source: String
+    val source: String,
+    val apkSizeBytes: Long? = null
 )
 
 data class GitHubAsset(
