@@ -6,7 +6,7 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val appVersionCode: Int = System.getenv("APP_VERSION_CODE")?.toIntOrNull() ?: 12
+val appVersionCode: Int = System.getenv("APP_VERSION_CODE")?.toIntOrNull() ?: 13
 val appVersionName: String = System.getenv("APP_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "1.1.2"
 val githubRepo: String = (System.getenv("GITHUB_REPOSITORY")?.takeIf { it.isNotBlank() } ?: "tcm-tv/tcm-ok")
     .replace("\\", "\\\\")
