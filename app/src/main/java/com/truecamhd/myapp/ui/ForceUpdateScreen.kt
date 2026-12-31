@@ -460,13 +460,15 @@ fun ForceUpdateScreen(
                             Row(
                                 modifier = Modifier.padding(12.dp),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalAlignment = Alignment.Top
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.ErrorOutline,
                                     contentDescription = null,
                                     tint = DangerRed,
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier
+                                        .padding(top = 1.dp)
+                                        .size(20.dp)
                                 )
                                 Text(
                                     text = errorMessage.orEmpty(),

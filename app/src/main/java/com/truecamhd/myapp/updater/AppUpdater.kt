@@ -2,6 +2,8 @@ package com.truecamhd.myapp.updater
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -149,9 +151,82 @@ object AppUpdater {
     }
 
     /**
+     * Deletes any stale cached APK or partial temp files from cacheDir and filesDir.
+     */
+    fun clearCachedUpdates(context: Context) {
+        val dirs = listOf(
+            File(context.cacheDir, UPDATE_DIR_NAME),
+            File(context.filesDir, UPDATE_DIR_NAME)
+        )
+        for (dir in dirs) {
+            if (!dir.exists()) continue
+            dir.listFiles()?.forEach { file ->
+                if (file.isFile && (file.name.endsWith(".apk") || file.name.endsWith(".part"))) {
+                    runCatching { file.delete() }
+                }
+            }
+        }
+    }
+
+    /**
+     * Verifies a downloaded file is a valid Android APK for this exact package name
+     * with a versionCode strictly greater than the currently installed BuildConfig.VERSION_CODE.
+     * Deletes the invalid file immediately before throwing a descriptive IOException.
+     */
+    fun validateDownloadedApk(context: Context, apkFile: File): Long {
+        if (!apkFile.exists() || apkFile.length() <= 0L) {
+            runCatching { apkFile.delete() }
+            throw IOException("Downloaded APK file is missing or empty. Please retry download.")
+        }
+
+        val pm = context.packageManager
+        val archiveInfo: PackageInfo? = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(
+                    apkFile.absolutePath,
+                    PackageManager.PackageInfoFlags.of(0L)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(apkFile.absolutePath, 0)
+            }
+        } catch (_: Exception) {
+            null
+        }
+
+        if (archiveInfo == null) {
+            runCatching { apkFile.delete() }
+            throw IOException("Downloaded update package appears corrupted or invalid. Please retry download.")
+        }
+
+        if (archiveInfo.packageName != context.packageName) {
+            val foundPkg = archiveInfo.packageName ?: "unknown"
+            runCatching { apkFile.delete() }
+            throw IOException("Invalid update package ($foundPkg does not match ${context.packageName}). Please retry or contact support.")
+        }
+
+        val downloadedVersionCode: Long = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            archiveInfo.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            archiveInfo.versionCode.toLong()
+        }
+
+        val installedVersionCode = BuildConfig.VERSION_CODE.toLong()
+        if (downloadedVersionCode <= installedVersionCode) {
+            runCatching { apkFile.delete() }
+            throw IOException(
+                "Invalid or older update package (code $downloadedVersionCode vs installed $installedVersionCode). Please retry or contact support."
+            )
+        }
+
+        return downloadedVersionCode
+    }
+
+    /**
      * Downloads the APK into context.cacheDir/updates/my-truecamhd-update.apk
-     * via an atomic temp file and reports live progress.
-     * Falls back to expectedTotalBytes when the server omits Content-Length.
+     * via an atomic .part temp file, flushes & fsyncs to disk, validates the APK
+     * with PackageManager before reporting 100%, and cleans up on any failure.
      */
     suspend fun downloadApk(
         context: Context,
@@ -159,6 +234,9 @@ object AppUpdater {
         expectedTotalBytes: Long? = null,
         onProgress: (DownloadProgress) -> Unit
     ): File = withContext(Dispatchers.IO) {
+        // Always wipe previous cached APK / partial files from cacheDir & filesDir first
+        clearCachedUpdates(context)
+
         val updatesDir = File(context.cacheDir, UPDATE_DIR_NAME)
         if (!updatesDir.exists()) {
             updatesDir.mkdirs()
@@ -166,9 +244,6 @@ object AppUpdater {
 
         val targetFile = File(updatesDir, UPDATE_APK_NAME)
         val tempFile = File(updatesDir, "$UPDATE_APK_NAME.part")
-        if (tempFile.exists()) {
-            tempFile.delete()
-        }
 
         val request = Request.Builder()
             .url(apkUrl)
@@ -191,10 +266,10 @@ object AppUpdater {
                     else -> -1L
                 }
 
+                var bytesReadTotal = 0L
                 body.byteStream().use { input ->
                     FileOutputStream(tempFile).use { output ->
                         val buffer = ByteArray(16 * 1024)
-                        var bytesReadTotal = 0L
                         var lastReportedPercent = -1
                         var lastReportTime = 0L
 
@@ -231,7 +306,16 @@ object AppUpdater {
                             }
                         }
                         output.flush()
+                        runCatching { output.fd.sync() }
                     }
+                }
+
+                // Catch truncated streams before renaming
+                if (contentLength > 0L && bytesReadTotal != contentLength) {
+                    runCatching { tempFile.delete() }
+                    throw IOException(
+                        "Incomplete update download (${formatBytes(bytesReadTotal)} / ${formatBytes(contentLength)}). Please retry."
+                    )
                 }
 
                 if (targetFile.exists()) {
@@ -242,6 +326,9 @@ object AppUpdater {
                     tempFile.delete()
                 }
 
+                // Validate archive integrity, packageName, and strictly newer versionCode BEFORE Ready to Install
+                validateDownloadedApk(context, targetFile)
+
                 val finalSize = targetFile.length()
                 withContext(Dispatchers.Main) {
                     onProgress(DownloadProgress(bytesRead = finalSize, totalBytes = finalSize, percent = 100))
@@ -250,10 +337,12 @@ object AppUpdater {
                 targetFile
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
-            if (tempFile.exists()) tempFile.delete()
+            if (tempFile.exists()) runCatching { tempFile.delete() }
+            if (targetFile.exists()) runCatching { targetFile.delete() }
             throw e
         } catch (e: Exception) {
-            if (tempFile.exists()) tempFile.delete()
+            if (tempFile.exists()) runCatching { tempFile.delete() }
+            if (targetFile.exists()) runCatching { targetFile.delete() }
             throw e
         }
     }
@@ -267,13 +356,11 @@ object AppUpdater {
     }
 
     /**
-     * Checks unknown sources install permission on Android 8+.
+     * Re-validates the APK and checks unknown sources install permission on Android 8+.
      * Returns true if installation intent was launched, false if user was directed to Settings first.
      */
     fun installApk(context: Context, apkFile: File): Boolean {
-        if (!apkFile.exists() || apkFile.length() <= 0L) {
-            throw IOException("Downloaded APK file could not be found. Please download the update again.")
-        }
+        validateDownloadedApk(context, apkFile)
 
         if (!canInstallPackages(context)) {
             val settingsIntent = Intent(

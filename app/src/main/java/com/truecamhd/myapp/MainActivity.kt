@@ -121,6 +121,7 @@ private fun MyTrueCamHDApp() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                downloadedApkFile = null
                 updateError = e.message?.takeIf { it.isNotBlank() }
                     ?: "Download failed. Please check your connection and try again."
                 updateState = ForceUpdateState.ERROR
@@ -139,6 +140,7 @@ private fun MyTrueCamHDApp() {
                 updateError = null
             }
         } catch (e: Exception) {
+            downloadedApkFile = null
             updateError = e.message?.takeIf { it.isNotBlank() }
                 ?: "Unable to launch package installer."
             updateState = ForceUpdateState.ERROR

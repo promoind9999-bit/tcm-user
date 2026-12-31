@@ -4,14 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       version_name:
-        description: "App version name (e.g. 1.1.2)"
+        description: "App version name (e.g. 1.2.6)"
         required: true
-        default: "1.1.2"
+        default: "1.2.6"
         type: string
       version_code:
-        description: "App version code (integer, e.g. 13)"
-        required: true
-        default: "13"
+        description: "Optional version code (leave blank for auto-increment: 100 + run_number)"
+        required: false
+        default: ""
         type: string
       release_notes:
         description: "Release notes shown on GitHub Release"
@@ -41,31 +41,70 @@ jobs:
         with:
           gradle-version: "8.9"
 
+      - name: Resolve monotonic versionCode
+        env:
+          INPUT_VERSION_CODE: ${{ inputs.version_code }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          AUTO_CODE=$((100 + RUN_NUMBER))
+          CLEAN_INPUT="$(echo "$INPUT_VERSION_CODE" | tr -d '[:space:]')"
+          if [ -z "$CLEAN_INPUT" ]; then
+            RESOLVED_CODE="$AUTO_CODE"
+            echo "version_code not provided; using auto-incremented monotonic value: $RESOLVED_CODE"
+          elif ! [[ "$CLEAN_INPUT" =~ ^[0-9]+$ ]] || [ "$CLEAN_INPUT" -le 0 ]; then
+            echo "::error::Invalid version_code '$CLEAN_INPUT'. Must be a positive integer or left blank."
+            exit 1
+          elif [ "$CLEAN_INPUT" -lt "$AUTO_CODE" ]; then
+            RESOLVED_CODE="$AUTO_CODE"
+            echo "Warning: version_code ($CLEAN_INPUT) is below monotonic floor ($AUTO_CODE); bumping to $RESOLVED_CODE to guarantee in-place upgrades."
+          else
+            RESOLVED_CODE="$CLEAN_INPUT"
+          fi
+          echo "APP_VERSION_CODE=$RESOLVED_CODE" >> "$GITHUB_ENV"
+          echo "Resolved release version: v${{ inputs.version_name }} (versionCode=$RESOLVED_CODE)"
+
       - name: Decode permanent release keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "Warning: KEYSTORE_BASE64 secret is not set; Gradle will fall back to debug signing."
-          else
-            echo "$KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > "$GITHUB_WORKSPACE/release.jks"
-            echo "KEYSTORE_PATH=$GITHUB_WORKSPACE/release.jks" >> "$GITHUB_ENV"
+            echo "::error::KEYSTORE_BASE64 secret is missing. Refusing to fall back to debug signing because mismatched signatures break in-place app updates."
+            exit 1
           fi
+          if [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::One or more required signing secrets (KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD) are missing."
+            exit 1
+          fi
+          echo "$KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > "$GITHUB_WORKSPACE/release.jks"
+          if [ ! -s "$GITHUB_WORKSPACE/release.jks" ]; then
+            echo "::error::Decoded release.jks is empty. Check the KEYSTORE_BASE64 secret."
+            exit 1
+          fi
+          echo "KEYSTORE_PATH=$GITHUB_WORKSPACE/release.jks" >> "$GITHUB_ENV"
 
       - name: Build release APK
         env:
           APP_VERSION_NAME: ${{ inputs.version_name }}
-          APP_VERSION_CODE: ${{ inputs.version_code }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: gradle assembleRelease --no-daemon --stacktrace
 
-      - name: Copy APK to dist/
+      - name: Verify APK version & copy to dist/
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/release/app-release.apk "dist/My-truecamhd-v${{ inputs.version_name }}.apk"
+          APK_SRC="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -s "$APK_SRC" ]; then
+            echo "::error::Expected release APK not found at $APK_SRC"
+            exit 1
+          fi
+          APK_DST="dist/My-truecamhd-v${{ inputs.version_name }}.apk"
+          cp "$APK_SRC" "$APK_DST"
           ls -lh dist/
+          echo "Built APK v${{ inputs.version_name }} (versionCode=${APP_VERSION_CODE})"
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
