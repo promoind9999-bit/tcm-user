@@ -679,27 +679,42 @@ private fun HomeTabContent(
                         onOpenUrl = { url -> openUrl(context, url) }
                     )
 
-                    // 2. Main Active / Expired Plan Hero Card
-                    if (dashboard.activePlan != null) {
-                        ActivePlanHeroCard(
-                            plan = dashboard.activePlan,
-                            accountId = shownAccountId,
-                            tpoints = dashboard.tpoints,
-                            isRedeeming = isRedeeming,
-                            onCopyId = { id -> copyToClipboard(context, "Account ID", id) },
-                            onRecharge = onOpenRecharge,
-                            onRedeem = onRedeemPoints
-                        )
-                    } else {
-                        InactivePlanHeroCard(
-                            expiredPlan = dashboard.lastExpiredPlan,
-                            accountId = shownAccountId,
-                            tpoints = dashboard.tpoints,
-                            isRedeeming = isRedeeming,
-                            onCopyId = { id -> copyToClipboard(context, "Account ID", id) },
-                            onRecharge = onOpenRecharge,
-                            onRedeem = onRedeemPoints
-                        )
+                    // 2. Main Active / Expired Plan Hero Card (3D flippable to monthly calendar)
+                    val planDateRange = remember(
+                        dashboard.activePlan,
+                        dashboard.lastExpiredPlan,
+                        dashboard.recentPayments
+                    ) {
+                        resolvePlanDateRange(dashboard)
+                    }
+                    FlippablePlanCard(
+                        entryDate = planDateRange.entryDate,
+                        expiredDate = planDateRange.expiredDate,
+                        isActive = planDateRange.isActive
+                    ) { onFlip ->
+                        if (dashboard.activePlan != null) {
+                            ActivePlanHeroCard(
+                                plan = dashboard.activePlan,
+                                accountId = shownAccountId,
+                                tpoints = dashboard.tpoints,
+                                isRedeeming = isRedeeming,
+                                onCopyId = { id -> copyToClipboard(context, "Account ID", id) },
+                                onRecharge = onOpenRecharge,
+                                onRedeem = onRedeemPoints,
+                                onFlipCalendar = onFlip
+                            )
+                        } else {
+                            InactivePlanHeroCard(
+                                expiredPlan = dashboard.lastExpiredPlan,
+                                accountId = shownAccountId,
+                                tpoints = dashboard.tpoints,
+                                isRedeeming = isRedeeming,
+                                onCopyId = { id -> copyToClipboard(context, "Account ID", id) },
+                                onRecharge = onOpenRecharge,
+                                onRedeem = onRedeemPoints,
+                                onFlipCalendar = onFlip
+                            )
+                        }
                     }
 
                     // 3. Quick Actions Row
@@ -1021,7 +1036,8 @@ private fun ActivePlanHeroCard(
     isRedeeming: Boolean,
     onCopyId: (String) -> Unit,
     onRecharge: () -> Unit,
-    onRedeem: () -> Unit
+    onRedeem: () -> Unit,
+    onFlipCalendar: () -> Unit
 ) {
     var remainingSeconds by remember(plan.remainingSeconds, plan.expiredDateFull) {
         mutableLongStateOf(plan.remainingSeconds.coerceAtLeast(0L))
@@ -1035,10 +1051,10 @@ private fun ActivePlanHeroCard(
     }
 
     PremiumCard(
-        cornerRadius = 22.dp,
+        cornerRadius = 18.dp,
         elevation = 3.dp,
         borderColor = Color.White,
-        contentPadding = PaddingValues(18.dp)
+        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 18.dp, bottom = 10.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1181,6 +1197,13 @@ private fun ActivePlanHeroCard(
             onRecharge = onRecharge,
             onRedeem = onRedeem
         )
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        FlipCalendarHint(
+            onClick = onFlipCalendar,
+            modifier = Modifier.align(Alignment.End)
+        )
     }
 }
 
@@ -1192,13 +1215,14 @@ private fun InactivePlanHeroCard(
     isRedeeming: Boolean,
     onCopyId: (String) -> Unit,
     onRecharge: () -> Unit,
-    onRedeem: () -> Unit
+    onRedeem: () -> Unit,
+    onFlipCalendar: () -> Unit
 ) {
     PremiumCard(
-        cornerRadius = 22.dp,
+        cornerRadius = 18.dp,
         elevation = 3.dp,
         borderColor = if (expiredPlan != null) DangerRed.copy(alpha = 0.25f) else Color.White,
-        contentPadding = PaddingValues(18.dp)
+        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 18.dp, bottom = 10.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1267,6 +1291,13 @@ private fun InactivePlanHeroCard(
             isRedeeming = isRedeeming,
             onRecharge = onRecharge,
             onRedeem = onRedeem
+        )
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        FlipCalendarHint(
+            onClick = onFlipCalendar,
+            modifier = Modifier.align(Alignment.End)
         )
     }
 }
