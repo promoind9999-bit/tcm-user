@@ -6,14 +6,17 @@ import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,6 +36,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -60,6 +64,7 @@ import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Stars
 import androidx.compose.material.icons.rounded.SupportAgent
@@ -87,6 +92,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -181,7 +187,7 @@ fun DashboardScreen(
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var isRedeeming by remember { mutableStateOf(false) }
     var isClaimingStreak by remember { mutableStateOf(false) }
-    var isClaimingOffer by remember { mutableStateOf(false) }
+    var claimingOfferId by remember { mutableStateOf<Int?>(null) }
 
     var showAccountSwitcher by remember { mutableStateOf(false) }
     var showRechargeSheet by remember { mutableStateOf(false) }
@@ -320,8 +326,8 @@ fun DashboardScreen(
     }
 
     fun claimFlashOffer(offerId: Int) {
-        if (offerId <= 0) return
-        isClaimingOffer = true
+        if (offerId <= 0 || claimingOfferId != null) return
+        claimingOfferId = offerId
         scope.launch {
             try {
                 val res = ApiClient.claimFlashOffer(
@@ -346,7 +352,7 @@ fun DashboardScreen(
                     Toast.LENGTH_SHORT
                 ).show()
             } finally {
-                isClaimingOffer = false
+                claimingOfferId = null
             }
         }
     }
@@ -424,7 +430,7 @@ fun DashboardScreen(
                             errorMessage = errorMessage,
                             isRedeeming = isRedeeming,
                             isClaimingStreak = isClaimingStreak,
-                            isClaimingOffer = isClaimingOffer,
+                            claimingOfferId = claimingOfferId,
                             onRefresh = { loadDashboard(activeAccountId, silent = false) },
                             onOpenAccountSwitcher = { showAccountSwitcher = true },
                             onOpenNotifications = { showNotificationsSheet = true },
@@ -458,6 +464,7 @@ fun DashboardScreen(
                                 token = token,
                                 activeAccountId = activeAccountId,
                                 defaultPhone = dashboard?.profile?.resolvedPhone,
+                                latestTicket = dashboard?.latestTicket,
                                 onTicketSubmitted = { loadDashboard(activeAccountId, silent = true) },
                                 onUnauthorized = onUnauthorized
                             )
@@ -550,7 +557,7 @@ private fun HomeTabContent(
     errorMessage: String?,
     isRedeeming: Boolean,
     isClaimingStreak: Boolean,
-    isClaimingOffer: Boolean,
+    claimingOfferId: Int?,
     onRefresh: () -> Unit,
     onOpenAccountSwitcher: () -> Unit,
     onOpenNotifications: () -> Unit,
@@ -783,38 +790,19 @@ private fun HomeTabContent(
                         )
                     }
 
-                    // 6. Flash Offers Section (LazyRow Carousel)
-                    val flashOffers = remember(dashboard.flashOffer) {
-                        listOfNotNull(dashboard.flashOffer)
+                    // 6. Flash Offers Section (Executive Multi-Offer Snapping Carousel)
+                    val flashOffers = remember(dashboard.flashOffer, dashboard.flashOffers) {
+                        dashboard.resolvedFlashOffers
                     }
                     if (flashOffers.isNotEmpty()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            SectionHeader(
-                                title = "Flash Offers",
-                                modifier = Modifier.padding(horizontal = 16.dp)
-                            )
-                            val offerWidth = if (flashOffers.size > 1) {
-                                (screenWidthDp - 32.dp) * 0.90f
-                            } else {
-                                screenWidthDp - 32.dp
-                            }
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = 16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                items(flashOffers, key = { it.id }) { offer ->
-                                    Box(modifier = Modifier.width(offerWidth)) {
-                                        FlashOfferCard(
-                                            offer = offer,
-                                            isClaiming = isClaimingOffer,
-                                            supportPhone = dashboard.resolvedSupportWhatsapp,
-                                            activeAccountId = shownAccountId,
-                                            onClaim = { onClaimFlashOffer(offer.id) }
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                        FlashOffersSection(
+                            offers = flashOffers,
+                            screenWidthDp = screenWidthDp,
+                            claimingOfferId = claimingOfferId,
+                            supportPhone = dashboard.resolvedSupportWhatsapp,
+                            activeAccountId = shownAccountId,
+                            onClaimFlashOffer = onClaimFlashOffer
+                        )
                     }
 
                     // 7. Collapsible Recent Payments Accordion (top 2 rows by default)
@@ -1846,7 +1834,7 @@ private fun TicketSummaryTabCard(
             )
             Spacer(modifier = Modifier.width(6.dp))
             Text(
-                text = "Report Issue",
+                text = if (ticket != null && ticket.isOpen) "View Active Ticket" else "Report Issue",
                 style = MaterialTheme.typography.labelLarge.copy(
                     color = BrandBlue,
                     fontWeight = FontWeight.Bold
@@ -2553,10 +2541,111 @@ private fun MetricCell(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun FlashOffersSection(
+    offers: List<FlashOffer>,
+    screenWidthDp: Dp,
+    claimingOfferId: Int?,
+    supportPhone: String?,
+    activeAccountId: String,
+    onClaimFlashOffer: (Int) -> Unit
+) {
+    val listState = rememberLazyListState()
+    val snapFling = rememberSnapFlingBehavior(lazyListState = listState)
+    val currentIndex by remember(offers.size) {
+        derivedStateOf {
+            listState.firstVisibleItemIndex.coerceIn(0, (offers.size - 1).coerceAtLeast(0))
+        }
+    }
+    val offerWidth = if (offers.size > 1) {
+        (screenWidthDp - 32.dp) * 0.90f
+    } else {
+        screenWidthDp - 32.dp
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SectionHeader(title = "Flash Offers")
+            if (offers.size > 1) {
+                Text(
+                    text = "${currentIndex + 1} / ${offers.size}",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        color = TextSecondary,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+
+        LazyRow(
+            state = listState,
+            flingBehavior = snapFling,
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            items(
+                count = offers.size,
+                key = { index ->
+                    val offer = offers[index]
+                    if (offer.id != 0) "offer-${offer.id}" else "offer-idx-$index-${offer.title}"
+                }
+            ) { index ->
+                val offer = offers[index]
+                Box(modifier = Modifier.width(offerWidth)) {
+                    FlashOfferCard(
+                        offer = offer,
+                        isClaiming = claimingOfferId == offer.id && offer.id > 0,
+                        isClaimBusy = claimingOfferId != null,
+                        supportPhone = supportPhone,
+                        activeAccountId = activeAccountId,
+                        onClaim = { onClaimFlashOffer(offer.id) }
+                    )
+                }
+            }
+        }
+
+        if (offers.size > 1) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                repeat(offers.size) { index ->
+                    val isSelected = index == currentIndex
+                    val dotWidth by animateDpAsState(
+                        targetValue = if (isSelected) 18.dp else 6.dp,
+                        animationSpec = tween(220, easing = FastOutSlowInEasing),
+                        label = "flashOfferDotWidth"
+                    )
+                    Box(
+                        modifier = Modifier
+                            .padding(horizontal = 3.dp)
+                            .height(6.dp)
+                            .width(dotWidth)
+                            .clip(RoundedCornerShape(100.dp))
+                            .background(if (isSelected) BrandBlue else BorderSoft)
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun FlashOfferCard(
     offer: FlashOffer,
     isClaiming: Boolean,
+    isClaimBusy: Boolean,
     supportPhone: String?,
     activeAccountId: String,
     onClaim: () -> Unit
@@ -2576,9 +2665,6 @@ private fun FlashOfferCard(
         }
     }
 
-    val hours = remainingSeconds / 3600
-    val minutes = (remainingSeconds % 3600) / 60
-    val seconds = remainingSeconds % 60
     val shareMessage = buildString {
         append("Flash Offer: ${offer.title}")
         if (offer.description.isNotBlank()) append("\n${offer.description}")
@@ -2586,221 +2672,304 @@ private fun FlashOfferCard(
         if (activeAccountId.isNotBlank()) append("\nAccount: $activeAccountId")
     }
 
-    PremiumCard(
-        cornerRadius = 18.dp,
-        containerColor = Color(0xFFFFFBEB),
-        borderColor = WarningAmber.copy(alpha = 0.5f),
-        elevation = 1.dp,
-        contentPadding = PaddingValues(16.dp)
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = Color.Transparent,
+        shadowElevation = 2.dp,
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f))
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.linearGradient(
+                        colors = listOf(BrandNavy, Color(0xFF0B3B73))
+                    )
+                )
+                .padding(16.dp)
         ) {
+            // Top bar: Restrained amber/gold accent pill + smart countdown
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Bolt,
-                    contentDescription = null,
-                    tint = WarningAmber,
-                    modifier = Modifier.size(19.dp)
-                )
-                Text(
-                    text = "FLASH OFFER",
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        color = WarningAmber,
-                        fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = 0.6.sp
-                    ),
-                    maxLines = 1,
-                    softWrap = false
-                )
-            }
-
-            if (remainingSeconds > 0L) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                Surface(
+                    shape = RoundedCornerShape(100.dp),
+                    color = Color(0xFFF59E0B).copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, Color(0xFFFBBF24).copy(alpha = 0.45f))
                 ) {
-                    CountdownBox(String.format(Locale.US, "%02d", hours))
-                    Text(":", fontWeight = FontWeight.Bold, color = BrandNavy)
-                    CountdownBox(String.format(Locale.US, "%02d", minutes))
-                    Text(":", fontWeight = FontWeight.Bold, color = BrandNavy)
-                    CountdownBox(String.format(Locale.US, "%02d", seconds))
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Text(
-            text = offer.title,
-            style = MaterialTheme.typography.titleMedium.copy(
-                color = BrandNavy,
-                fontWeight = FontWeight.Bold
-            )
-        )
-        if (offer.description.isNotBlank()) {
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = offer.description,
-                style = MaterialTheme.typography.bodySmall.copy(
-                    color = TextPrimary,
-                    lineHeight = 18.sp
-                )
-            )
-        }
-
-        if (offer.isClaimed) {
-            Spacer(modifier = Modifier.height(10.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                StatusPill(
-                    text = offer.claimStatus?.uppercase() ?: "CLAIMED",
-                    containerColor = SuccessGreenSoft,
-                    contentColor = SuccessGreen,
-                    showDot = true
-                )
-                if (!offer.claimCode.isNullOrBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = CardWhite,
-                        border = BorderStroke(1.dp, BorderSoft),
-                        modifier = Modifier.clickable {
-                            copyToClipboard(context, "Claim Code", offer.claimCode)
-                        }
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Text(
-                                text = offer.claimCode,
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    color = BrandNavy,
-                                    fontWeight = FontWeight.Bold
-                                ),
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.ContentCopy,
-                                contentDescription = "Copy claim code",
-                                tint = BrandBlue,
-                                modifier = Modifier.size(13.dp)
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            if (!offer.isClaimed) {
-                Button(
-                    onClick = onClaim,
-                    enabled = !isClaiming,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(42.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = BrandBlue)
-                ) {
-                    if (isClaiming) {
-                        CircularProgressIndicator(
-                            color = Color.White,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    } else {
                         Icon(
                             imageVector = Icons.Rounded.Bolt,
                             contentDescription = null,
-                            modifier = Modifier.size(16.dp)
+                            tint = Color(0xFFFCD34D),
+                            modifier = Modifier.size(13.dp)
                         )
-                        Spacer(modifier = Modifier.width(5.dp))
                         Text(
-                            text = "Claim Offer",
-                            style = MaterialTheme.typography.labelLarge.copy(
-                                fontSize = 12.5.sp,
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold
+                            text = "LIMITED OFFER",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.sp,
+                                color = Color(0xFFFCD34D),
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = 0.6.sp
                             ),
                             maxLines = 1,
                             softWrap = false
                         )
                     }
                 }
-            }
 
-            Button(
-                onClick = {
-                    if (!supportPhone.isNullOrBlank()) {
-                        openWhatsApp(context, supportPhone, shareMessage)
-                    } else {
-                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_TEXT, shareMessage)
+                if (remainingSeconds > 0L) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = Color.Black.copy(alpha = 0.28f),
+                        border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.14f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Schedule,
+                                contentDescription = null,
+                                tint = Color.White.copy(alpha = 0.85f),
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = formatFlashCountdown(remainingSeconds),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 11.sp,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
-                        context.startActivity(Intent.createChooser(shareIntent, "Share Flash Offer"))
                     }
-                },
-                modifier = Modifier
-                    .weight(1f)
-                    .height(42.dp),
-                shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 10.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = SuccessGreen)
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.Chat,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp)
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Text(
+                text = offer.title,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    lineHeight = 22.sp
                 )
-                Spacer(modifier = Modifier.width(5.dp))
+            )
+            if (offer.description.isNotBlank()) {
+                Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "WhatsApp",
-                    style = MaterialTheme.typography.labelLarge.copy(
-                        fontSize = 12.5.sp,
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold
-                    ),
-                    maxLines = 1,
-                    softWrap = false
+                    text = offer.description,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        color = Color.White.copy(alpha = 0.80f),
+                        lineHeight = 18.sp
+                    )
                 )
             }
 
-            OutlinedButton(
-                onClick = {
-                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(Intent.EXTRA_TEXT, shareMessage)
-                    }
-                    context.startActivity(Intent.createChooser(shareIntent, "Share Offer"))
-                },
-                modifier = Modifier.height(42.dp),
-                contentPadding = PaddingValues(horizontal = 11.dp),
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, WarningAmber.copy(alpha = 0.5f))
+            Spacer(modifier = Modifier.height(14.dp))
+            HorizontalDivider(thickness = 1.dp, color = Color.White.copy(alpha = 0.12f))
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // CTA row: Primary Claim button (or Claimed badge + code) + compact WhatsApp & Share icon buttons
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Share,
-                    contentDescription = "Share offer",
-                    tint = BrandNavy,
-                    modifier = Modifier.size(17.dp)
-                )
+                if (!offer.isClaimed) {
+                    Button(
+                        onClick = onClaim,
+                        enabled = !isClaimBusy,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color.White,
+                            contentColor = BrandNavy,
+                            disabledContainerColor = Color.White.copy(alpha = 0.65f),
+                            disabledContentColor = BrandNavy.copy(alpha = 0.7f)
+                        )
+                    ) {
+                        if (isClaiming) {
+                            CircularProgressIndicator(
+                                color = BrandNavy,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Claiming...",
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontSize = 13.sp,
+                                    color = BrandNavy,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Bolt,
+                                contentDescription = null,
+                                tint = BrandNavy,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = "Claim Offer",
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontSize = 13.sp,
+                                    color = BrandNavy,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(100.dp),
+                            color = SuccessGreen.copy(alpha = 0.22f),
+                            border = BorderStroke(1.dp, Color(0xFF34D399).copy(alpha = 0.45f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CheckCircle,
+                                    contentDescription = null,
+                                    tint = Color(0xFF6EE7B7),
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = offer.claimStatus?.uppercase()?.ifBlank { "CLAIMED" } ?: "CLAIMED",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.5.sp,
+                                        color = Color(0xFF6EE7B7),
+                                        fontWeight = FontWeight.ExtraBold,
+                                        letterSpacing = 0.4.sp
+                                    ),
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+
+                        if (!offer.claimCode.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color.White.copy(alpha = 0.12f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                                modifier = Modifier.clickable {
+                                    copyToClipboard(context, "Claim Code", offer.claimCode)
+                                }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = offer.claimCode,
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold,
+                                            fontFeatureSettings = "tnum"
+                                        ),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Rounded.ContentCopy,
+                                        contentDescription = "Copy claim code",
+                                        tint = Color(0xFF93C5FD),
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Compact square WhatsApp button
+                Surface(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable {
+                            if (!supportPhone.isNullOrBlank()) {
+                                openWhatsApp(context, supportPhone, shareMessage)
+                            } else {
+                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, shareMessage)
+                                }
+                                context.startActivity(Intent.createChooser(shareIntent, "Share Flash Offer"))
+                            }
+                        },
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color.White.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f))
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Chat,
+                            contentDescription = "WhatsApp offer",
+                            tint = Color(0xFF34D399),
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+
+                // Compact square Share button
+                Surface(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable {
+                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, shareMessage)
+                            }
+                            context.startActivity(Intent.createChooser(shareIntent, "Share Offer"))
+                        },
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color.White.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f))
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Share,
+                            contentDescription = "Share offer",
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
             }
         }
     }
@@ -2911,26 +3080,6 @@ private fun RecentPaymentRow(payment: RecentPayment) {
             ),
             maxLines = 1,
             softWrap = false
-        )
-    }
-}
-
-@Composable
-private fun CountdownBox(text: String) {
-    Surface(
-        shape = RoundedCornerShape(6.dp),
-        color = BrandNavy
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall.copy(
-                color = Color.White,
-                fontWeight = FontWeight.Bold,
-                fontFeatureSettings = "tnum"
-            ),
-            maxLines = 1,
-            softWrap = false,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
         )
     }
 }
@@ -3366,6 +3515,19 @@ private fun formatCountdownCompact(totalSeconds: Long): String {
     val secs = safe % 60
     return if (days > 0) {
         String.format(Locale.US, "%02dh %02dm %02ds", hrs, mins, secs)
+    } else {
+        String.format(Locale.US, "%02d:%02d:%02d", hrs, mins, secs)
+    }
+}
+
+private fun formatFlashCountdown(totalSeconds: Long): String {
+    val safe = totalSeconds.coerceAtLeast(0L)
+    val days = safe / 86400
+    val hrs = (safe % 86400) / 3600
+    val mins = (safe % 3600) / 60
+    val secs = safe % 60
+    return if (days > 0L) {
+        String.format(Locale.US, "%dd %02d:%02d:%02d", days, hrs, mins, secs)
     } else {
         String.format(Locale.US, "%02d:%02d:%02d", hrs, mins, secs)
     }

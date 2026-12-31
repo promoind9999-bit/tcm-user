@@ -135,14 +135,40 @@ data class FlashOffer(
     @SerializedName("claim_status") val claimStatus: String? = null
 )
 
+data class TicketMessage(
+    @SerializedName("sender") val sender: String = "",
+    @SerializedName("message") val message: String = "",
+    @SerializedName("is_admin") val isAdmin: Boolean = false,
+    @SerializedName("created_at") val createdAt: String = ""
+)
+
 data class LatestTicket(
     @SerializedName("formatted_id") val formattedId: String = "",
     @SerializedName("channels") val channels: String = "",
     @SerializedName("error_type") val errorType: String = "",
     @SerializedName("status") val status: String = "Pending",
     @SerializedName("admin_reply") val adminReply: String? = null,
-    @SerializedName("created_at") val createdAt: String = ""
-)
+    @SerializedName("created_at") val createdAt: String = "",
+    @SerializedName("messages") val messages: List<TicketMessage> = emptyList()
+) {
+    val isClosed: Boolean
+        get() {
+            val s = status.lowercase()
+            return s.contains("resolve") ||
+                s.contains("close") ||
+                s.contains("done") ||
+                s.contains("cancel")
+        }
+
+    val isOpen: Boolean
+        get() = !isClosed
+
+    val channelList: List<String>
+        get() = channels
+            .split(",")
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+}
 
 data class RecentPayment(
     @SerializedName("package_name") val packageName: String = "Plan",
@@ -178,6 +204,7 @@ data class DashboardResponse(
     @SerializedName("tpoints") val tpoints: TPointsInfo = TPointsInfo(),
     @SerializedName("streak") val streak: DailyStreak = DailyStreak(),
     @SerializedName("flash_offer") val flashOffer: FlashOffer? = null,
+    @SerializedName("flash_offers") val flashOffers: List<FlashOffer> = emptyList(),
     @SerializedName("latest_ticket") val latestTicket: LatestTicket? = null,
     @SerializedName("recent_payments") val recentPayments: List<RecentPayment> = emptyList(),
     @SerializedName("support_phone") val supportPhone: String = ""
@@ -187,6 +214,9 @@ data class DashboardResponse(
 
     val resolvedSupportWhatsapp: String?
         get() = supportPhone.takeIf { it.isNotBlank() }
+
+    val resolvedFlashOffers: List<FlashOffer>
+        get() = flashOffers.ifEmpty { listOfNotNull(flashOffer) }
 
     val resolvedLinkedAccounts: List<String>
         get() = linkedAccounts.filter { it.isNotBlank() }.ifEmpty {

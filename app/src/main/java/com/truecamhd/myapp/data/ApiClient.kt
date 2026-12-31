@@ -235,6 +235,25 @@ object ApiClient {
     )
 
     /**
+     * Customer follow-up reply on an active support ticket: action = "reply_ticket".
+     * Gracefully surfaces server errors if the backend endpoint is not yet deployed.
+     */
+    suspend fun replyTicket(
+        token: String,
+        account: String?,
+        ticketId: String,
+        message: String
+    ): ActionResponse = performAction(
+        token = token,
+        action = "reply_ticket",
+        account = account,
+        extra = mapOf(
+            "ticket_id" to ticketId.trim(),
+            "message" to message.trim()
+        )
+    )
+
+    /**
      * POST sms_verify.php — handles the multi-step eSMS OTP verification / phone change flow.
      */
     suspend fun smsVerify(
@@ -442,27 +461,57 @@ object ApiClient {
         )
         val streak = DailyStreak(info = streakInfo, settings = streakSettings)
 
-        val flashOffer = root.optObject("flash_offer")?.let { fo ->
-            FlashOffer(
-                id = fo.optInt("id", 0),
-                title = fo.optString("title", "Flash Offer"),
-                description = fo.optString("description", ""),
-                expiresAt = fo.optString("expires_at", ""),
-                remainingSeconds = fo.optLong("remaining_seconds", 0L),
-                isClaimed = fo.optBoolean("is_claimed", false),
-                claimCode = fo.optNullableString("claim_code"),
-                claimStatus = fo.optNullableString("claim_status")
-            )
-        }
+        val flashOffer = root.optObject("flash_offer")?.let { parseFlashOffer(it) }
+        val flashOffers = root.optArray("flash_offers")
+            ?.mapNotNull { el ->
+                if (!el.isJsonObject) return@mapNotNull null
+                parseFlashOffer(el.asJsonObject)
+            }
+            .orEmpty()
 
         val latestTicket = root.optObject("latest_ticket")?.let { tk ->
+            val parsedMessages = (tk.optArray("messages") ?: tk.optArray("replies"))
+                ?.mapNotNull { el ->
+                    if (!el.isJsonObject) return@mapNotNull null
+                    val m = el.asJsonObject
+                    val text = m.optString("message", "").ifBlank {
+                        m.optString("text", "").ifBlank {
+                            m.optString("body", "")
+                        }
+                    }.trim()
+                    if (text.isBlank()) return@mapNotNull null
+                    val senderRaw = m.optString("sender", "").ifBlank {
+                        m.optString("role", "")
+                    }.trim()
+                    val senderLower = senderRaw.lowercase()
+                    val isAdminFlag = if (m.has("is_admin")) {
+                        m.optBoolean("is_admin", false)
+                    } else {
+                        senderLower.contains("admin") ||
+                            senderLower.contains("support") ||
+                            senderLower.contains("staff") ||
+                            senderLower.contains("agent")
+                    }
+                    val created = m.optString("created_at", "").ifBlank {
+                        m.optString("timestamp", "")
+                    }
+                    TicketMessage(
+                        sender = senderRaw.ifBlank { if (isAdminFlag) "TrueCamHD Support" else "You" },
+                        message = text,
+                        isAdmin = isAdminFlag,
+                        createdAt = created
+                    )
+                }
+                .orEmpty()
+
             LatestTicket(
                 formattedId = tk.optString("formatted_id", ""),
                 channels = tk.optString("channels", ""),
                 errorType = tk.optString("error_type", ""),
                 status = tk.optString("status", "Pending"),
                 adminReply = tk.optNullableString("admin_reply"),
-                createdAt = tk.optString("created_at", "")
+                createdAt = tk.optString("created_at", ""),
+                messages = parsedMessages
             )
         }
 
@@ -510,9 +559,23 @@ object ApiClient {
             tpoints = tpoints,
             streak = streak,
             flashOffer = flashOffer,
+            flashOffers = flashOffers,
             latestTicket = latestTicket,
             recentPayments = recentPayments,
             supportPhone = supportPhone
+        )
+    }
+
+    private fun parseFlashOffer(fo: JsonObject): FlashOffer {
+        return FlashOffer(
+            id = fo.optInt("id", 0),
+            title = fo.optString("title", "Flash Offer"),
+            description = fo.optString("description", ""),
+            expiresAt = fo.optString("expires_at", ""),
+            remainingSeconds = fo.optLong("remaining_seconds", 0L),
+            isClaimed = fo.optBoolean("is_claimed", false),
+            claimCode = fo.optNullableString("claim_code"),
+            claimStatus = fo.optNullableString("claim_status")
         )
     }
 
