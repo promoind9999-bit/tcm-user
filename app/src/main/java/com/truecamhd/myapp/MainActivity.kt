@@ -34,13 +34,22 @@ import com.truecamhd.myapp.ui.LoginScreen
 import com.truecamhd.myapp.ui.MaintenanceScreen
 import com.truecamhd.myapp.ui.MyTrueCamHDTheme
 import com.truecamhd.myapp.ui.SmsVerifyScreen
+import com.truecamhd.myapp.ui.SplashGateScreen
 import com.truecamhd.myapp.ui.TrackingScreen
 import com.truecamhd.myapp.updater.AppUpdater
 import com.truecamhd.myapp.updater.DownloadProgress
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+
+private const val STARTUP_CHECK_TIMEOUT_MS = 5500L
+private const val MAINTENANCE_POLL_INTERVAL_MS = 25_000L
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -61,6 +70,7 @@ class MainActivity : ComponentActivity() {
 }
 
 private enum class AppDestination {
+    SPLASH,
     MAINTENANCE,
     FORCE_UPDATE,
     LOGIN,
@@ -80,6 +90,10 @@ private fun MyTrueCamHDApp() {
     var activeAccount by remember { mutableStateOf(session.activeAccount) }
     var username by remember { mutableStateOf(session.username) }
 
+    // Block initial navigation until maintenance & update checks finish (no 1s flash)
+    var isStartupCheckComplete by remember { mutableStateOf(false) }
+    var isAppInForeground by remember { mutableStateOf(true) }
+
     var maintenance by remember { mutableStateOf(MaintenanceStatus(enabled = false)) }
     var isCheckingMaintenance by remember { mutableStateOf(false) }
 
@@ -92,6 +106,7 @@ private fun MyTrueCamHDApp() {
     var updateError by remember { mutableStateOf<String?>(null) }
     var updateNeedsPermissionHint by remember { mutableStateOf(false) }
     var downloadJob by remember { mutableStateOf<Job?>(null) }
+    var checkJob by remember { mutableStateOf<Job?>(null) }
 
     var showSmsVerify by remember { mutableStateOf(false) }
     var showLoginTracking by remember { mutableStateOf(false) }
@@ -147,15 +162,72 @@ private fun MyTrueCamHDApp() {
         }
     }
 
-    fun runChecks(manualUpdateCheck: Boolean = false) {
-        if (manualUpdateCheck) {
-            isCheckingUpdate = true
+    fun applyUpdateResult(update: UpdateInfo?, manualUpdateCheck: Boolean) {
+        if (update != null) {
+            val isDifferentUpdate = availableUpdate?.version != update.version ||
+                availableUpdate?.apkUrl != update.apkUrl
+            if (isDifferentUpdate) {
+                downloadJob?.cancel()
+                downloadJob = null
+                availableUpdate = update
+                updateState = ForceUpdateState.IDLE
+                updateProgress = DownloadProgress(0L, update.apkSizeBytes ?: -1L, 0)
+                downloadedApkFile = null
+                updateError = null
+                updateNeedsPermissionHint = false
+            }
         } else {
+            if (downloadJob?.isActive != true) {
+                availableUpdate = null
+            }
+            if (manualUpdateCheck) {
+                Toast.makeText(
+                    context,
+                    "You're on the latest version (v${BuildConfig.VERSION_NAME}).",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    fun runChecks(
+        manualUpdateCheck: Boolean = false,
+        silent: Boolean = false,
+        isStartup: Boolean = false
+    ) {
+        if (checkJob?.isActive == true && !manualUpdateCheck) return
+
+        if (manualUpdateCheck) {
+            checkJob?.cancel()
+            isCheckingUpdate = true
+        } else if (!silent) {
             isCheckingMaintenance = true
         }
 
-        scope.launch {
+        checkJob = scope.launch {
             try {
+                if (isStartup) {
+                    // Run both checks concurrently within a strict timeout so offline users never hang
+                    withTimeoutOrNull(STARTUP_CHECK_TIMEOUT_MS) {
+                        coroutineScope {
+                            val maintenanceDeferred = async { ApiClient.checkMaintenance() }
+                            val updateDeferred = async { AppUpdater.checkForUpdate() }
+
+                            val mStatus = maintenanceDeferred.await()
+                            maintenance = mStatus
+                            if (mStatus.enabled) {
+                                isStartupCheckComplete = true
+                                updateDeferred.cancel()
+                                return@coroutineScope
+                            }
+
+                            val update = updateDeferred.await()
+                            applyUpdateResult(update, manualUpdateCheck = false)
+                        }
+                    }
+                    return@launch
+                }
+
                 // 1. Always check Maintenance Mode first
                 val mStatus = ApiClient.checkMaintenance()
                 maintenance = mStatus
@@ -173,61 +245,81 @@ private fun MyTrueCamHDApp() {
 
                 // 2. Check for mandatory app updates (cPanel primary -> GitHub Releases fallback)
                 val update = AppUpdater.checkForUpdate()
-                if (update != null) {
-                    val isDifferentUpdate = availableUpdate?.version != update.version ||
-                        availableUpdate?.apkUrl != update.apkUrl
-                    if (isDifferentUpdate) {
-                        downloadJob?.cancel()
-                        downloadJob = null
-                        availableUpdate = update
-                        updateState = ForceUpdateState.IDLE
-                        updateProgress = DownloadProgress(0L, update.apkSizeBytes ?: -1L, 0)
-                        downloadedApkFile = null
-                        updateError = null
-                        updateNeedsPermissionHint = false
-                    }
-                } else {
-                    if (downloadJob?.isActive != true) {
-                        availableUpdate = null
-                    }
-                    if (manualUpdateCheck) {
-                        Toast.makeText(
-                            context,
-                            "You're on the latest version (v${BuildConfig.VERSION_NAME}).",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                }
+                applyUpdateResult(update, manualUpdateCheck = manualUpdateCheck)
             } finally {
                 isCheckingMaintenance = false
                 isCheckingUpdate = false
+                if (isStartup) {
+                    isStartupCheckComplete = true
+                }
+                checkJob = null
             }
         }
     }
 
-    // Run checks on initial launch
-    LaunchedEffect(Unit) {
-        runChecks(manualUpdateCheck = false)
+    fun pollMaintenanceSilently() {
+        if (checkJob?.isActive == true) return
+        checkJob = scope.launch {
+            var shouldRecheckUpdates = false
+            try {
+                val wasEnabled = maintenance.enabled
+                val mStatus = ApiClient.checkMaintenance()
+                maintenance = mStatus
+                if (wasEnabled && !mStatus.enabled) {
+                    shouldRecheckUpdates = true
+                }
+            } finally {
+                checkJob = null
+            }
+            // If maintenance just ended, verify no force update is pending before entering app
+            if (shouldRecheckUpdates) {
+                runChecks(manualUpdateCheck = false, silent = true, isStartup = false)
+            }
+        }
     }
 
-    // Re-check maintenance mode & updates every time app returns to foreground,
-    // while preserving any in-progress or completed APK download cleanly.
+    // Blocking startup check on initial launch
+    LaunchedEffect(Unit) {
+        runChecks(manualUpdateCheck = false, silent = false, isStartup = true)
+    }
+
+    // Lightweight periodic foreground polling (automatically stopped when backgrounded)
+    LaunchedEffect(isAppInForeground, isStartupCheckComplete) {
+        if (!isAppInForeground || !isStartupCheckComplete) return@LaunchedEffect
+        while (isActive) {
+            delay(MAINTENANCE_POLL_INTERVAL_MS)
+            if (!isAppInForeground) break
+            pollMaintenanceSilently()
+        }
+    }
+
+    // Track foreground state and re-check maintenance & updates silently on resume
     DisposableEffect(lifecycleOwner) {
         var skipFirstResume = true
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                if (skipFirstResume) {
-                    skipFirstResume = false
-                } else {
-                    if (updateNeedsPermissionHint && AppUpdater.canInstallPackages(context)) {
-                        updateNeedsPermissionHint = false
-                        // Auto-launch installer once the user returns after granting permission
-                        if (updateState == ForceUpdateState.READY_TO_INSTALL) {
-                            triggerUpdateInstall()
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    isAppInForeground = true
+                    if (skipFirstResume) {
+                        skipFirstResume = false
+                    } else {
+                        if (updateNeedsPermissionHint && AppUpdater.canInstallPackages(context)) {
+                            updateNeedsPermissionHint = false
+                            // Auto-launch installer once the user returns after granting permission
+                            if (updateState == ForceUpdateState.READY_TO_INSTALL) {
+                                triggerUpdateInstall()
+                            }
                         }
+                        runChecks(manualUpdateCheck = false, silent = true, isStartup = false)
                     }
-                    runChecks(manualUpdateCheck = false)
                 }
+
+                Lifecycle.Event.ON_PAUSE,
+                Lifecycle.Event.ON_STOP -> {
+                    isAppInForeground = false
+                }
+
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -252,10 +344,12 @@ private fun MyTrueCamHDApp() {
     }
 
     // Strict priority order:
+    // 0. Blocking Splash Gate until initial checks finish
     // 1. Maintenance Mode lock
     // 2. Mandatory Full-Screen Force Update lock
     // 3. Login or Authenticated Dashboard
     val destination = when {
+        !isStartupCheckComplete -> AppDestination.SPLASH
         maintenance.enabled -> AppDestination.MAINTENANCE
         availableUpdate != null -> AppDestination.FORCE_UPDATE
         token.isNullOrBlank() && showLoginTracking -> AppDestination.LOGIN_TRACKING
@@ -266,15 +360,19 @@ private fun MyTrueCamHDApp() {
 
     Crossfade(
         targetState = destination,
-        animationSpec = tween(durationMillis = 240),
+        animationSpec = tween(durationMillis = 220),
         label = "rootNavigation"
     ) { target ->
         when (target) {
+            AppDestination.SPLASH -> {
+                SplashGateScreen()
+            }
+
             AppDestination.MAINTENANCE -> {
                 MaintenanceScreen(
                     status = maintenance,
                     isChecking = isCheckingMaintenance,
-                    onCheckAgain = { runChecks(manualUpdateCheck = false) }
+                    onCheckAgain = { runChecks(manualUpdateCheck = false, silent = false) }
                 )
             }
 

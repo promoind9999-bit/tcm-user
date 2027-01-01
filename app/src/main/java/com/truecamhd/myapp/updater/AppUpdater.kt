@@ -87,7 +87,7 @@ object AppUpdater {
                 .cacheControl(noCacheControl)
                 .build()
 
-            ApiClient.httpClient.newCall(request).execute().use { response ->
+            ApiClient.quickCheckHttpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return null
                 val body = response.body?.string().orEmpty()
                 if (body.isBlank()) return null

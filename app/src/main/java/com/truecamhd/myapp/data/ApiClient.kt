@@ -37,6 +37,18 @@ object ApiClient {
         .retryOnConnectionFailure(true)
         .build()
 
+    /**
+     * Short-timeout client sharing the main connection pool for startup gate checks,
+     * maintenance polling, and update checks so offline/slow users never hang.
+     */
+    val quickCheckHttpClient: OkHttpClient = httpClient.newBuilder()
+        .connectTimeout(4500, TimeUnit.MILLISECONDS)
+        .readTimeout(4500, TimeUnit.MILLISECONDS)
+        .writeTimeout(4500, TimeUnit.MILLISECONDS)
+        .callTimeout(5000, TimeUnit.MILLISECONDS)
+        .retryOnConnectionFailure(false)
+        .build()
+
     private val noCacheControl: CacheControl = CacheControl.Builder()
         .noCache()
         .noStore()
@@ -320,7 +332,7 @@ object ApiClient {
                 .cacheControl(noCacheControl)
                 .build()
 
-            httpClient.newCall(request).execute().use { response ->
+            quickCheckHttpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
                     return@withContext MaintenanceStatus(enabled = false)
                 }
@@ -352,7 +364,7 @@ object ApiClient {
                 .cacheControl(noCacheControl)
                 .build()
 
-            httpClient.newCall(request).execute().use { response ->
+            quickCheckHttpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return@withContext null
                 val body = response.body?.string().orEmpty()
                 if (body.isBlank()) return@withContext null
