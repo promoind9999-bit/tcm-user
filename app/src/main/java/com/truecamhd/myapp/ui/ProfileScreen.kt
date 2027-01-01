@@ -246,7 +246,7 @@ fun ProfileScreen(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = if (phoneVerified) "Tap to change via eSMS OTP" else "Tap to verify via eSMS OTP",
+                            text = if (phoneVerified) "Tap to change via SMS verification code" else "Tap to verify via SMS verification code",
                             style = MaterialTheme.typography.labelSmall.copy(
                                 color = BrandBlue,
                                 fontWeight = FontWeight.SemiBold

@@ -327,7 +327,7 @@ fun SmsVerifyScreen(
                 }
                 Column {
                     Text(
-                        text = "eSMS Phone Verification",
+                        text = "Phone Verification",
                         style = MaterialTheme.typography.titleLarge.copy(
                             color = Color.White,
                             fontWeight = FontWeight.Bold
@@ -460,7 +460,7 @@ fun SmsVerifyScreen(
                             )
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
-                                text = "For your security, we will send a one-time passcode (eSMS OTP) to your currently registered number before making any change.",
+                                text = "For your security, we will send a one-time passcode (OTP) to your currently registered number before making any change.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 textAlign = TextAlign.Center
                             )

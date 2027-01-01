@@ -602,6 +602,12 @@ object ApiClient {
         val message = root.optNullableString("message")
         val error = root.optNullableString("error")
 
+        val hasPositiveFlag = success == true ||
+            found == true ||
+            status.equals("success", ignoreCase = true) ||
+            status.equals("ok", ignoreCase = true) ||
+            status.equals("found", ignoreCase = true)
+
         val dataObj = root.optObject("data")
         val orderObj = root.optObject("order")
             ?: dataObj?.optObject("order")
@@ -610,7 +616,7 @@ object ApiClient {
             ?: root.optArray("order")?.firstOrNull { it.isJsonObject }?.asJsonObject
             ?: root.optArray("orders")?.firstOrNull { it.isJsonObject }?.asJsonObject
             ?: root.optArray("data")?.firstOrNull { it.isJsonObject }?.asJsonObject
-            ?: dataObj?.takeIf { obj -> looksLikeOrderObject(obj) }
+            ?: dataObj?.takeIf { obj -> looksLikeOrderObject(obj) || (hasPositiveFlag && obj.size() > 0) }
             ?: root.takeIf { obj -> looksLikeOrderObject(obj) }
 
         val parsedOrder = orderObj?.let { parseTrackOrder(it) }
