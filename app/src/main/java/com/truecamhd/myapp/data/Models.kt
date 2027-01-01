@@ -137,10 +137,45 @@ data class FlashOffer(
 
 data class TicketMessage(
     @SerializedName("sender") val sender: String = "",
+    @SerializedName("sender_type") val senderType: String? = null,
+    @SerializedName("sender_name") val senderName: String? = null,
     @SerializedName("message") val message: String = "",
     @SerializedName("is_admin") val isAdmin: Boolean = false,
     @SerializedName("created_at") val createdAt: String = ""
-)
+) {
+    val resolvedIsAdmin: Boolean
+        get() {
+            if (isAdmin) return true
+            val typeLower = senderType?.trim()?.lowercase().orEmpty()
+            val nameLower = senderName?.trim()?.lowercase()
+                ?.ifBlank { null }
+                ?: sender.trim().lowercase()
+            val adminTokens = setOf("admin", "support", "staff", "agent", "truecamhd support")
+            val isCustomerType = typeLower in setOf("customer", "user", "client", "member")
+            val isAdminType = typeLower in adminTokens ||
+                typeLower.contains("admin") ||
+                typeLower.contains("support") ||
+                typeLower.contains("staff")
+            val isAdminName = nameLower in adminTokens || nameLower == "truecamhd"
+            return isAdminType || (!isCustomerType && isAdminName)
+        }
+
+    val resolvedSenderLabel: String
+        get() {
+            if (!resolvedIsAdmin) return "You"
+            val raw = senderName?.trim()?.takeIf { it.isNotBlank() }
+                ?: sender.trim().takeIf { it.isNotBlank() }
+                ?: senderType?.trim()?.takeIf { it.isNotBlank() }
+                ?: return "Support"
+            return if (raw.equals("admin", ignoreCase = true)) {
+                "Admin"
+            } else if (raw.equals("support", ignoreCase = true)) {
+                "Support"
+            } else {
+                raw.replaceFirstChar { ch -> if (ch.isLowerCase()) ch.titlecase() else ch.toString() }
+            }
+        }
+}
 
 data class LatestTicket(
     @SerializedName("formatted_id") val formattedId: String = "",

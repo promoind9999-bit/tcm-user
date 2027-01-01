@@ -471,33 +471,72 @@ object ApiClient {
             .orEmpty()
 
         val latestTicket = root.optObject("latest_ticket")?.let { tk ->
-            val parsedMessages = (tk.optArray("messages") ?: tk.optArray("replies"))
+            val replyArray = tk.optArray("ticket_replies")
+                ?: tk.optArray("messages")
+                ?: tk.optArray("replies")
+                ?: root.optArray("ticket_replies")
+                ?: root.optArray("replies")
+                ?: root.optArray("messages")
+
+            val adminTokens = setOf("admin", "support", "staff", "agent", "truecamhd support")
+            val customerTypes = setOf("customer", "user", "client", "member")
+
+            val parsedMessages = replyArray
                 ?.mapNotNull { el ->
                     if (!el.isJsonObject) return@mapNotNull null
                     val m = el.asJsonObject
                     val text = m.optString("message", "").ifBlank {
                         m.optString("text", "").ifBlank {
-                            m.optString("body", "")
+                            m.optString("body", "").ifBlank {
+                                m.optString("reply", "").ifBlank {
+                                    m.optString("content", "")
+                                }
+                            }
                         }
                     }.trim()
                     if (text.isBlank()) return@mapNotNull null
-                    val senderRaw = m.optString("sender", "").ifBlank {
+
+                    val senderTypeRaw = m.optString("sender_type", "").ifBlank {
                         m.optString("role", "")
                     }.trim()
-                    val senderLower = senderRaw.lowercase()
-                    val isAdminFlag = if (m.has("is_admin")) {
-                        m.optBoolean("is_admin", false)
-                    } else {
-                        senderLower.contains("admin") ||
-                            senderLower.contains("support") ||
-                            senderLower.contains("staff") ||
-                            senderLower.contains("agent")
-                    }
+                    val senderTypeLower = senderTypeRaw.lowercase()
+                    val senderNameRaw = m.optString("sender_name", "").ifBlank {
+                        m.optString("sender", "")
+                    }.trim()
+                    val senderNameLower = senderNameRaw.lowercase()
+
+                    val isExplicitAdmin = m.optBoolean("is_admin", false)
+                    val isCustomerType = senderTypeLower in customerTypes
+                    val isAdminType = senderTypeLower in adminTokens ||
+                        senderTypeLower.contains("admin") ||
+                        senderTypeLower.contains("support") ||
+                        senderTypeLower.contains("staff")
+                    val isAdminName = senderNameLower in adminTokens ||
+                        senderNameLower == "truecamhd"
+                    val isAdminFlag = isExplicitAdmin || isAdminType || (!isCustomerType && isAdminName)
+
                     val created = m.optString("created_at", "").ifBlank {
                         m.optString("timestamp", "")
                     }
+                    val displaySender = if (isAdminFlag) {
+                        val label = senderNameRaw.ifBlank {
+                            if (senderTypeLower == "admin") "Admin" else "Support"
+                        }
+                        when {
+                            label.equals("admin", ignoreCase = true) -> "Admin"
+                            label.equals("support", ignoreCase = true) -> "Support"
+                            else -> label.replaceFirstChar { ch ->
+                                if (ch.isLowerCase()) ch.titlecase() else ch.toString()
+                            }
+                        }
+                    } else {
+                        "You"
+                    }
+
                     TicketMessage(
-                        sender = senderRaw.ifBlank { if (isAdminFlag) "TrueCamHD Support" else "You" },
+                        sender = displaySender,
+                        senderType = senderTypeRaw.takeIf { it.isNotBlank() },
+                        senderName = senderNameRaw.takeIf { it.isNotBlank() },
                         message = text,
                         isAdmin = isAdminFlag,
                         createdAt = created

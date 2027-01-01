@@ -1194,13 +1194,13 @@ private fun ActiveTicketThreadView(
             // Two-way message bubbles
             items(
                 count = threadMessages.size,
-                key = { idx -> "msg-$idx-${threadMessages[idx].isAdmin}-${threadMessages[idx].message.hashCode()}" }
+                key = { idx -> "msg-$idx-${threadMessages[idx].resolvedIsAdmin}-${threadMessages[idx].message.hashCode()}" }
             ) { idx ->
                 TicketMessageBubble(message = threadMessages[idx])
             }
 
             // Awaiting support hint if no admin reply yet
-            if (threadMessages.none { it.isAdmin }) {
+            if (threadMessages.none { it.resolvedIsAdmin }) {
                 item(key = "awaiting_admin_hint") {
                     Surface(
                         modifier = Modifier
@@ -1313,7 +1313,7 @@ private fun ActiveTicketThreadView(
 @Composable
 private fun TicketMessageBubble(message: TicketMessage) {
     val timeLabel = remember(message.createdAt) { formatTicketTimestamp(message.createdAt) }
-    val isAdmin = message.isAdmin
+    val isAdmin = message.resolvedIsAdmin
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -1342,7 +1342,7 @@ private fun TicketMessageBubble(message: TicketMessage) {
                             modifier = Modifier.size(12.dp)
                         )
                         Text(
-                            text = message.sender.ifBlank { "TrueCamHD Support" },
+                            text = message.resolvedSenderLabel,
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontSize = 10.5.sp,
                                 color = BrandBlue,
@@ -1527,7 +1527,7 @@ private fun buildTicketThread(
         }
     }
 
-    val existingCustomerTexts = base.filter { !it.isAdmin }.map { it.message.trim() }.toSet()
+    val existingCustomerTexts = base.filter { !it.resolvedIsAdmin }.map { it.message.trim() }.toSet()
     val pendingLocal = localReplies.filter { it.message.trim() !in existingCustomerTexts }
     return base + pendingLocal
 }
