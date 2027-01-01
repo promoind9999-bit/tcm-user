@@ -94,7 +94,11 @@ fun TrackingScreen(
                 if (response.isSuccess && response.order != null) {
                     result = response
                 } else {
-                    errorMessage = response.message ?: response.error
+                    val serverMsg = response.error?.takeIf { it.isNotBlank() }
+                        ?: response.message?.takeIf {
+                            it.isNotBlank() && !it.equals("Order found.", ignoreCase = true)
+                        }
+                    errorMessage = serverMsg
                         ?: "No order found for tracking number \"$code\"."
                 }
             } catch (e: Exception) {
@@ -290,7 +294,11 @@ fun TrackingScreen(
 
                 errorMessage != null -> {
                     ErrorStateCard(
-                        title = "Order not found",
+                        title = if (errorMessage!!.startsWith("Order details format")) {
+                            "Couldn't display order"
+                        } else {
+                            "Order not found"
+                        },
                         message = errorMessage.orEmpty(),
                         onRetry = { lookup() }
                     )

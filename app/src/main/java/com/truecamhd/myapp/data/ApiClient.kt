@@ -300,7 +300,8 @@ object ApiClient {
             .cacheControl(noCacheControl)
             .build()
 
-        executeAndParse(request, TrackApiResponse::class.java, allowUnauthorizedAsError = true)
+        val rawBody = executeRaw(request, allowUnauthorizedAsError = true)
+        parseTrackApiResponse(rawBody)
     }
 
     /**
@@ -577,6 +578,127 @@ object ApiClient {
             claimCode = fo.optNullableString("claim_code"),
             claimStatus = fo.optNullableString("claim_status")
         )
+    }
+
+    /**
+     * Defensively parses track_api.php responses across common PHP JSON shapes:
+     * { order: {...}, history: [...] }, { data: {...} }, { data: { order: {...}, history: [...] } },
+     * { result/shipment: {...} }, { orders: [{...}] }, or order fields directly at root level.
+     */
+    private fun parseTrackApiResponse(rawBody: String): TrackApiResponse {
+        val rootElement = try {
+            JsonParser.parseString(rawBody)
+        } catch (e: Exception) {
+            throw ApiException("Invalid tracking response: ${e.message ?: "malformed JSON"}", cause = e)
+        }
+        if (!rootElement.isJsonObject) {
+            throw ApiException("Unexpected tracking response format from server.")
+        }
+
+        val root = rootElement.asJsonObject
+        val status = root.optNullableString("status")
+        val success = if (root.has("success")) root.get("success")?.asSafeBoolean() else null
+        val found = if (root.has("found")) root.get("found")?.asSafeBoolean() else null
+        val message = root.optNullableString("message")
+        val error = root.optNullableString("error")
+
+        val dataObj = root.optObject("data")
+        val orderObj = root.optObject("order")
+            ?: dataObj?.optObject("order")
+            ?: root.optObject("result")
+            ?: root.optObject("shipment")
+            ?: root.optArray("order")?.firstOrNull { it.isJsonObject }?.asJsonObject
+            ?: root.optArray("orders")?.firstOrNull { it.isJsonObject }?.asJsonObject
+            ?: root.optArray("data")?.firstOrNull { it.isJsonObject }?.asJsonObject
+            ?: dataObj?.takeIf { obj -> looksLikeOrderObject(obj) }
+            ?: root.takeIf { obj -> looksLikeOrderObject(obj) }
+
+        val parsedOrder = orderObj?.let { parseTrackOrder(it) }
+
+        val historyKeys = listOf("history", "tracking_history", "events", "updates", "logs", "timeline")
+        val historyArray = historyKeys.firstNotNullOfOrNull { key -> root.optArray(key) }
+            ?: historyKeys.firstNotNullOfOrNull { key -> dataObj?.optArray(key) }
+            ?: historyKeys.firstNotNullOfOrNull { key -> orderObj?.optArray(key) }
+
+        val parsedHistory = historyArray
+            ?.mapNotNull { el ->
+                if (!el.isJsonObject) return@mapNotNull null
+                parseTrackHistoryItem(el.asJsonObject)
+            }
+            .orEmpty()
+
+        val resolvedError = if (parsedOrder == null && message != null && message.contains("found", ignoreCase = true) && !message.contains("not found", ignoreCase = true)) {
+            "Order details format wasn't recognized (keys: ${root.keySet().joinToString(", ")})."
+        } else {
+            error
+        }
+
+        return TrackApiResponse(
+            status = status,
+            success = success,
+            found = found,
+            message = message,
+            error = resolvedError,
+            order = parsedOrder,
+            history = parsedHistory
+        )
+    }
+
+    private fun looksLikeOrderObject(obj: JsonObject): Boolean {
+        val indicatorKeys = listOf(
+            "tracking_number", "tracking_code", "order_code", "order_number", "order_no", "order_id",
+            "status_label", "current_status", "order_status",
+            "customer_name", "full_name", "product", "product_name", "item", "item_name",
+            "package_name", "courier", "courier_name", "estimated_delivery", "delivery_address", "shipping_address"
+        )
+        return indicatorKeys.any { key ->
+            val el = obj.get(key)
+            el != null && !el.isJsonNull && el.isJsonPrimitive && el.asString.isNotBlank()
+        }
+    }
+
+    private fun parseTrackOrder(o: JsonObject): TrackOrder {
+        return TrackOrder(
+            trackingNumber = o.optFirstString("tracking_number", "tracking_code", "order_code", "order_number", "order_no", "order_id", "code", "id"),
+            status = o.optFirstString("current_status", "order_status", "status", "state"),
+            statusLabel = o.optFirstString("status_label", "current_status_label"),
+            customerName = o.optFirstString("customer_name", "full_name", "customer", "receiver_name"),
+            name = o.optFirstString("name"),
+            item = o.optFirstString("item", "item_name", "device", "title"),
+            product = o.optFirstString("product", "product_name"),
+            packageName = o.optFirstString("package_name", "package"),
+            description = o.optFirstString("description", "details", "summary"),
+            phone = o.optFirstString("phone", "mobile", "contact", "customer_phone"),
+            address = o.optFirstString("address", "delivery_address", "shipping_address", "location"),
+            city = o.optFirstString("city", "district", "town"),
+            courier = o.optFirstString("courier", "courier_name", "carrier", "shipping_method", "team", "assigned_to"),
+            amount = o.optFirstString("amount", "total_amount", "cod_amount", "price"),
+            total = o.optFirstString("total"),
+            notes = o.optFirstString("notes", "note", "remarks", "comment"),
+            createdAt = o.optFirstString("created_at", "order_date", "date"),
+            updatedAt = o.optFirstString("updated_at", "last_updated", "modified_at"),
+            estimatedDelivery = o.optFirstString("estimated_delivery", "eta", "delivery_date", "expected_delivery")
+        )
+    }
+
+    private fun parseTrackHistoryItem(h: JsonObject): TrackHistoryItem {
+        return TrackHistoryItem(
+            status = h.optFirstString("status", "state", "stage"),
+            title = h.optFirstString("title", "label", "event", "status_label"),
+            note = h.optFirstString("note", "description", "details"),
+            notes = h.optFirstString("notes", "remarks", "comment"),
+            message = h.optFirstString("message"),
+            location = h.optFirstString("location", "branch", "city", "hub"),
+            createdAt = h.optFirstString("created_at", "updated_at"),
+            timestamp = h.optFirstString("timestamp", "time"),
+            date = h.optFirstString("date")
+        )
+    }
+
+    private fun JsonObject.optFirstString(vararg keys: String): String? {
+        return keys.firstNotNullOfOrNull { key ->
+            optNullableString(key)?.trim()?.takeIf { it.isNotBlank() }
+        }
     }
 
     private fun JsonObject.optObject(key: String): JsonObject? {

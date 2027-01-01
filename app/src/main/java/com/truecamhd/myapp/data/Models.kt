@@ -367,13 +367,23 @@ data class TrackHistoryItem(
 data class TrackApiResponse(
     @SerializedName("status") val status: String? = null,
     @SerializedName("success") val success: Boolean? = null,
+    @SerializedName("found") val found: Boolean? = null,
     @SerializedName("message") val message: String? = null,
     @SerializedName("error") val error: String? = null,
     @SerializedName("order") val order: TrackOrder? = null,
     @SerializedName("history") val history: List<TrackHistoryItem>? = null
 ) {
     val isSuccess: Boolean
-        get() = order != null && (success != false && !status.equals("error", ignoreCase = true))
+        get() {
+            val statusLower = status?.trim()?.lowercase().orEmpty()
+            val explicitFailure = success == false ||
+                found == false ||
+                statusLower == "error" ||
+                statusLower == "fail" ||
+                statusLower == "failed" ||
+                statusLower == "not_found"
+            return order != null && !explicitFailure
+        }
 }
 
 data class MaintenanceStatus(
